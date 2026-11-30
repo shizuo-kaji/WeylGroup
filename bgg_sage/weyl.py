@@ -12,6 +12,7 @@ The *canonical* reduced word of an element is the lexicographically smallest one
 """
 
 from functools import lru_cache
+from operator import index as integer_index
 
 
 class WeylQuotient:
@@ -21,26 +22,23 @@ class WeylQuotient:
 
     - ``root_data`` -- a :class:`~bgg_sage.roots.RootData`
     - ``parabolic`` -- node labels generating `W_J` (empty for `G/B`)
-    - ``max_length`` -- optionally stop the enumeration at this length
 
     EXAMPLES::
 
         sage: from bgg_sage.roots import RootData
         sage: from bgg_sage.weyl import WeylQuotient
         sage: W = WeylQuotient(RootData('A2'))
-        sage: W.words
+        sage: sorted(W.words, key=lambda w: (len(w), w))
         [(), (1,), (2,), (1, 2), (2, 1), (1, 2, 1)]
     """
 
-    def __init__(self, root_data, parabolic=(), max_length=None):
+    def __init__(self, root_data, parabolic=()):
         rd = root_data
         self.root_data = rd
         r = rd.rank
         self.rank = r
-        J = frozenset(int(j) for j in parabolic)
-        if not J <= set(rd.index_set):
-            raise ValueError("parabolic must be a subset of the index set %s" % (rd.index_set,))
-        self.parabolic = tuple(sorted(J))
+        self.parabolic = rd.parabolic_nodes(parabolic)
+        J = frozenset(self.parabolic)
         self._Jpos = frozenset(rd.position[j] for j in J)
         rho = tuple(0 if rd.index_set[p] in J else 1 for p in range(r))
         self.rho = rho
@@ -49,48 +47,37 @@ class WeylQuotient:
         vecs = [rho]
         index = {rho: 0}
         lengths = [0]
-        frontier = [0]
-        L = 0
-        while frontier and (max_length is None or L < max_length):
-            new = []
-            for k in frontier:
-                v = vecs[k]
-                for p in range(r):
-                    c = v[p]
-                    if c > 0:
-                        a = alpha_w[p]
-                        nv = tuple(x - c * y for x, y in zip(v, a))
-                        if nv not in index:
-                            index[nv] = len(vecs)
-                            vecs.append(nv)
-                            lengths.append(L + 1)
-                            new.append(index[nv])
-            frontier = new
-            L += 1
-        self.complete = not frontier
+        left = [[0] for p in range(r)]
+        levels = [[0]]
+        # The growing list is a breadth-first queue. Each upward edge sets
+        # both entries of its simple reflection, which is an involution.
+        for k, v in enumerate(vecs):
+            for p, c in enumerate(v):
+                if c == 0:
+                    left[p][k] = k
+                elif c > 0:
+                    nv = tuple(x - c * y for x, y in zip(v, alpha_w[p]))
+                    u = index.get(nv)
+                    if u is None:
+                        u = index[nv] = len(vecs)
+                        vecs.append(nv)
+                        length = lengths[k] + 1
+                        lengths.append(length)
+                        if length == len(levels):
+                            levels.append([])
+                        levels[length].append(u)
+                        for row in left:
+                            row.append(None)
+                    left[p][k] = u
+                    left[p][u] = k
         self.vectors = vecs
         self._index = index
         self.lengths = lengths
         self.size = len(vecs)
-        # levels
-        levels = {}
-        for k, l in enumerate(lengths):
-            levels.setdefault(l, []).append(k)
-        self.max_length = max(levels)
-        self._levels = [levels.get(l, []) for l in range(self.max_length + 1)]
-
-        # left action table and canonical words
-        labels = rd.index_set
-        left = [[None] * self.size for _ in range(r)]
-        for k, v in enumerate(vecs):
-            for p in range(r):
-                c = v[p]
-                if c == 0:
-                    left[p][k] = k
-                else:
-                    a = alpha_w[p]
-                    left[p][k] = index.get(tuple(x - c * y for x, y in zip(v, a)))
+        self.max_length = len(levels) - 1
+        self._levels = levels
         self.left = left
+        labels = rd.index_set
         words = [None] * self.size
         parent = [None] * self.size
         words[0] = ()
@@ -106,6 +93,8 @@ class WeylQuotient:
         self._word_index = {w: k for k, w in enumerate(words)}
         self._rootimg = None
         self._inverse = None
+        self._ucov = {}
+        self._bruhat_cached = lru_cache(maxsize=32768)(self._bruhat_le)
 
     # ------------------------------------------------------------------
     #  basic access
@@ -134,36 +123,28 @@ class WeylQuotient:
 
     @property
     def longest(self):
-        """Index of the longest element of `W^J` (requires a complete enumeration)."""
-        if not self.complete:
-            raise ValueError("the enumeration was truncated")
-        lev = self._levels[-1]
-        assert len(lev) == 1
-        return lev[0]
+        """Index of the longest element of `W^J`."""
+        return self._levels[-1][0]
 
     def index(self, w):
         """Index of an element given by its word (any word; for `G/P` the coset of the
-        product is returned).  Integers are returned unchanged."""
-        if isinstance(w, int):
-            return w
-        w = tuple(int(i) for i in w)
+        product is returned). Integers denote zero-based internal indices."""
+        if hasattr(w, '__index__'):
+            k = integer_index(w)
+            if not 0 <= k < self.size:
+                raise IndexError("Weyl quotient index out of range")
+            return k
+        w = tuple(w)
         k = self._word_index.get(w)
         if k is not None:
             return k
-        v = self.rho
-        rd = self.root_data
-        for i in reversed(w):
-            v = rd.reflect_weight(rd.position[i], v)
-        k = self._index.get(v)
-        if k is None:
-            raise ValueError("element %s is not in the enumerated range" % (w,))
-        return k
+        return self.left_word_multiply(w, 0)
 
     def element(self, w):
         """Index of an element given by a word; an integer ``i`` means the word ``(i,)``
         (user-facing; use :meth:`index` for internal indices)."""
-        if isinstance(w, int) or (not isinstance(w, (tuple, list)) and w in self.root_data.position):
-            return self.index((int(w),))
+        if hasattr(w, '__index__'):
+            return self.index((integer_index(w),))
         return self.index(tuple(w))
 
     def is_reduced_minimal(self, w):
@@ -188,36 +169,33 @@ class WeylQuotient:
     def left_word_multiply(self, u, k):
         """Coset of `u w_k` for a word ``u``."""
         rd = self.root_data
-        for i in reversed(tuple(u)):
-            k = self.left[rd.position[int(i)]][k]
+        for p in reversed(rd.word_positions(u)):
+            k = self.left[p][k]
         return k
 
     # ------------------------------------------------------------------
     #  right action (via the images w(alpha_j))
     # ------------------------------------------------------------------
-    def _ensure_rootimg(self):
-        if self._rootimg is not None:
-            return
+    def _root_images(self, k):
+        """Images of the simple roots at one representative, shared along its parent path."""
         rd = self.root_data
-        r = self.rank
-        unit = [tuple(1 if q == j else 0 for q in range(r)) for j in range(r)]
-        img = [None] * self.size
-        img[0] = unit
-        for l in range(1, self.max_length + 1):
-            for k in self._levels[l]:
-                p, kp = self.parent[k]
-                img[k] = [rd.reflect_root(p, c) for c in img[kp]]
-        self._rootimg = img
+        if self._rootimg is None:
+            self._rootimg = {0: tuple(tuple(int(p == j) for p in range(self.rank))
+                                      for j in range(self.rank))}
+        if k not in self._rootimg:
+            p, parent = self.parent[k]
+            self._rootimg[k] = tuple(rd.reflect_root(p, c) for c in self._root_images(parent))
+        return self._rootimg[k]
 
     def root_image(self, k, j):
         """`w_k(\\alpha_j)` in root coordinates (``j`` 0-based)."""
-        self._ensure_rootimg()
-        return self._rootimg[k][j]
+        return self._root_images(k)[j]
 
     def apply_to_root(self, k, c):
         """`w_k(\\beta)` in root coordinates for ``beta`` given in root coordinates."""
-        self._ensure_rootimg()
-        img = self._rootimg[k]
+        if len(c) != self.rank:
+            raise ValueError("root coordinate vector has the wrong dimension")
+        img = self._root_images(k)
         r = self.rank
         out = [0] * r
         for j in range(r):
@@ -229,44 +207,41 @@ class WeylQuotient:
 
     def right_descents(self, k):
         """Positions ``j`` (0-based) with `\\ell(w_k s_j) < \\ell(w_k)`."""
-        self._ensure_rootimg()
         neg = self.root_data.is_negative
-        return [j for j, c in enumerate(self._rootimg[k]) if neg(c)]
+        return [j for j, c in enumerate(self._root_images(k)) if neg(c)]
 
     def right_multiply(self, k, j):
         """Index of the coset `w_k s_j W_J` (``j`` 0-based)."""
         rhoj = self.rho[j]
         if rhoj == 0:
             return k
-        self._ensure_rootimg()
-        c = self._rootimg[k][j]
+        c = self._root_images(k)[j]
         wa = self.root_data.root_to_weight(c)
         v = tuple(x - rhoj * y for x, y in zip(self.vectors[k], wa))
-        return self._index.get(v)
+        return self._index[v]
 
     def right_multiply_if_minimal(self, k, j):
         """Index of `w_k s_j` if it lies in `W^J` with length `\\ell(w_k)+1`, else ``None``."""
         if j in self._Jpos:
             return None
-        self._ensure_rootimg()
-        if self.root_data.is_negative(self._rootimg[k][j]):
+        if self.root_data.is_negative(self._root_images(k)[j]):
             return None
         u = self.right_multiply(k, j)
-        if u is None or self.lengths[u] != self.lengths[k] + 1:
+        if self.lengths[u] != self.lengths[k] + 1:
             return None
         return u
 
     def right_multiply_reflection(self, k, beta):
-        """Coset of `w_k s_\\beta` for a positive root ``beta`` (root coordinates)."""
+        """Coset of `w_k s_\\beta` for a root ``beta`` of either sign."""
         rd = self.root_data
-        b = rd.positive_roots[rd.root_index(beta)]
+        b = rd.positive_root(beta)
         coef = sum(x * y for x, y in zip(self.rho, b.coroot))   # <rho_J, beta^vee>
         if coef == 0:
             return k
-        wb = self.apply_to_root(k, beta)
+        wb = self.apply_to_root(k, b.root)
         wa = rd.root_to_weight(wb)
         v = tuple(x - coef * y for x, y in zip(self.vectors[k], wa))
-        return self._index.get(v)
+        return self._index[v]
 
     # ------------------------------------------------------------------
     #  reflections acting on the left
@@ -277,22 +252,18 @@ class WeylQuotient:
         c = sum(x * y for x, y in zip(v, b.coroot))
         if c == 0:
             return k
-        return self._index.get(tuple(x - c * y for x, y in zip(v, b.weight)))
+        return self._index[tuple(x - c * y for x, y in zip(v, b.weight))]
 
     def upper_covers(self, k):
         """Bruhat covers of ``w_k`` in `W^J`, as a list of ``(index, PositiveRoot)``
         with `u = s_\\beta w_k` and `\\ell(u)=\\ell(w_k)+1`."""
-        try:
+        if k in self._ucov:
             return self._ucov[k]
-        except AttributeError:
-            self._ucov = {}
-        except KeyError:
-            pass
         out = []
         l = self.lengths[k] + 1
         for b in self.root_data.positive_roots:
             u = self.reflect(b, k)
-            if u is not None and u != k and self.lengths[u] == l:
+            if self.lengths[u] == l:
                 out.append((u, b))
         self._ucov[k] = out
         return out
@@ -302,7 +273,7 @@ class WeylQuotient:
         l = self.lengths[k] - 1
         for b in self.root_data.positive_roots:
             u = self.reflect(b, k)
-            if u is not None and u != k and self.lengths[u] == l:
+            if self.lengths[u] == l:
                 out.append((u, b))
         return out
 
@@ -312,7 +283,7 @@ class WeylQuotient:
         out = []
         for b in self.root_data.positive_roots:
             u = self.reflect(b, k)
-            if u is not None and u != k:
+            if u != k:
                 out.append((u, b))
         return out
 
@@ -321,9 +292,8 @@ class WeylQuotient:
     # ------------------------------------------------------------------
     def bruhat_le(self, v, w):
         """``True`` iff `w_v \\le w_w` in the Bruhat order (indices)."""
-        return self._bruhat_le(v, w)
+        return self._bruhat_cached(v, w)
 
-    @lru_cache(maxsize=None)
     def _bruhat_le(self, v, w):
         lv, lw = self.lengths[v], self.lengths[w]
         if lv > lw:
@@ -332,16 +302,16 @@ class WeylQuotient:
             return v == w
         if lv == 0:
             return True
-        vec_w = self.vectors[w]
-        p = next(q for q in range(self.rank) if vec_w[q] < 0)
-        sw = self.left[p][w]
+        p, sw = self.parent[w]
         if self.vectors[v][p] < 0:
-            return self._bruhat_le(self.left[p][v], sw)
-        return self._bruhat_le(v, sw)
+            return self._bruhat_cached(self.left[p][v], sw)
+        return self._bruhat_cached(v, sw)
 
     def bruhat_upper_set(self, k, max_length=None):
         """All indices ``u`` with ``w_k <= u`` (optionally ``length(u) <= max_length``)."""
         top = self.max_length if max_length is None else min(max_length, self.max_length)
+        if self.lengths[k] > top:
+            return []
         seen = {k}
         frontier = [k]
         for l in range(self.lengths[k], top):
@@ -374,6 +344,7 @@ class WeylQuotient:
         """Index of `w_k^{-1}` (only for `G/B`)."""
         if self.parabolic:
             raise ValueError("inverse is only defined for J = empty")
+        k = self.index(k)
         if self._inverse is None:
             self._inverse = [None] * self.size
         inv = self._inverse
@@ -382,14 +353,18 @@ class WeylQuotient:
         return inv[k]
 
     def multiply(self, u, v):
-        """Index of the product `w_u w_v` (cosets for `G/P`)."""
+        """Index of the group product `w_u w_v` in the full Weyl group."""
+        if self.parabolic:
+            raise ValueError("cosets do not have a group product; use left_word_multiply")
         return self.left_word_multiply(self.words[self.index(u)], self.index(v))
 
     def weight_action(self, k, lam):
         """`w_k(\\lambda)` for a weight in weight coordinates."""
         rd = self.root_data
         v = tuple(lam)
-        for i in reversed(self.words[k]):
+        if len(v) != self.rank:
+            raise ValueError("weight coordinate vector has the wrong dimension")
+        for i in reversed(self.words[self.index(k)]):
             v = rd.reflect_weight(rd.position[i], v)
         return v
 

@@ -8,6 +8,8 @@ computed in an *internal* basis (fundamental weights, completed by a basis of th
 ``u_p -> u_p - alpha_p(u)``; this is one call of Singular's ``subst``.
 """
 
+from weakref import WeakKeyDictionary
+
 from sage.all import QQ, PolynomialRing, matrix, vector, identity_matrix
 from sage.libs.singular.function import singular_function
 
@@ -121,7 +123,7 @@ class PolynomialFramework:
                 imgs = [_linear(S_p.column(k), self.y) for k in range(m)]
                 self._yrefl.append(imgs)
                 changed = [k for k in range(m) if imgs[k] != self.y[k]]
-                sp = self._signed_perm_of_matrix(S_p)
+                sp = user.signed_reflections[p]
                 if (len(changed) == 1 and len(imgs[changed[0]].monomials()) > 1
                         and _integral(imgs[changed[0]])):
                     self._ymode.append(('subst', self.y[changed[0]], imgs[changed[0]]))
@@ -130,7 +132,11 @@ class PolynomialFramework:
                 else:
                     self._ymode.append(('call',))
         self._lin_cache = {}
-        self._elt_matrix = {}
+        self._elt_matrix = WeakKeyDictionary()
+        self._signed_actions = WeakKeyDictionary()
+
+    def __reduce__(self):
+        return (PolynomialFramework, (self.root_data, self.user.name, self.equivariant))
 
     # ------------------------------------------------------------------
     #  ambient vectors as linear forms
@@ -266,16 +272,6 @@ class PolynomialFramework:
         """A weight given in weight coordinates as an element of ``S`` (user coords)."""
         return _linear(self.user.from_weight(lam), self.y)
 
-    @staticmethod
-    def _signed_perm_of_matrix(M):
-        out = []
-        for j in range(M.ncols()):
-            nz = [(i, c) for i, c in enumerate(M.column(j)) if c]
-            if len(nz) != 1 or nz[0][1] not in (1, -1):
-                return None
-            out.append((nz[0][0], int(nz[0][1])))
-        return out
-
     def reflect_y(self, p, h):
         """`s_p` acting on an element of ``S``."""
         if not h or h.is_constant():
@@ -312,8 +308,8 @@ class PolynomialFramework:
     # ------------------------------------------------------------------
     def element_matrix(self, W, k):
         """Matrix of `w_k` on user coordinate vectors (cached by index)."""
-        key = (id(W), k)
-        M = self._elt_matrix.get(key)
+        cache = self._elt_matrix.setdefault(W, {})
+        M = cache.get(k)
         if M is not None:
             return M
         if k == 0:
@@ -322,7 +318,7 @@ class PolynomialFramework:
             p, kp = W.parent[k]
             M = self.user.reflection[p] * self.element_matrix(W, kp)
         M.set_immutable()
-        self._elt_matrix[key] = M
+        cache[k] = M
         return M
 
     def localize_internal(self, g, W, k):
@@ -339,19 +335,20 @@ class PolynomialFramework:
     def signed_permutation(self, W, k):
         """If `w_k` acts on user coordinates by a signed permutation, return
         ``[(target, sign)]`` (``x_j -> sign*y_target``), else ``None`` (cached)."""
-        key = ('sp', id(W), k)
-        if key in self._elt_matrix:
-            return self._elt_matrix[key]
-        M = self.element_matrix(W, k)
-        out = []
-        for j in range(self.m):
-            col = M.column(j)
-            nz = [(i, c) for i, c in enumerate(col) if c]
-            if len(nz) != 1 or nz[0][1] not in (1, -1):
-                out = None
-                break
-            out.append((nz[0][0], int(nz[0][1])))
-        self._elt_matrix[key] = out
+        cache = self._signed_actions.setdefault(W, {})
+        if k in cache:
+            return cache[k]
+        if k == 0:
+            out = tuple((j, 1) for j in range(self.m))
+        else:
+            p, parent = W.parent[k]
+            simple = self.user.signed_reflections[p]
+            previous = self.signed_permutation(W, parent)
+            if simple is not None and previous is not None:
+                out = tuple((simple[i][0], s * simple[i][1]) for i, s in previous)
+            else:
+                out = self.user.signed_permutation(self.element_matrix(W, k))
+        cache[k] = out
         return out
 
     def localize_user(self, f, W, k):

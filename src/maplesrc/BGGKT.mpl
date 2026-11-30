@@ -29,155 +29,122 @@ evK := proc(weyl::list, f) local ff; global optypeK;
     elif optypeK='u' then
         return eval(actK(weyl,f),[seq(u[i]=e(i), i=1..dimr(R))]);
     end if;
-    return -infinity;
+    error "unsupported coordinate system or action";
 end proc:
 
 
-# TODO: Cauchy formula for type A
-CauchyK:=proc() global reduw,R ;local weyl;
- return add((-1)^(nops(weyl))*x2e(S[weyl])*S[weyl.longest_elt(R)],weyl=reduw);
-end proc:
-
-# isobaric BGG operator for simple reflection
-isoBGG := proc(rt::integer, f, LR::symbol := 'R') local ff; global optypeK;
-    if LR='R' then
-        if optypeK='u' then
-            return simplify( (f-exp(e2u(B[rt]))*actK([rt], f))/(1-exp(e2u(B[rt]))) );
-        elif optypeK='x' then
-            return simplify(((1-x[rt+1])*f - (1-x[rt])*actK([rt], f))/(x[rt]-x[rt+1]));
-        end if;
-    else
-        return -infinity;
+# exp(beta) in the line-bundle variables.
+bundle_character := proc(beta) global R,optypeK; local i;
+    if optypeK='x' then
+        return mul((1-x[i])^(-coeff(beta,e(i))),i=1..dimr(R));
+    elif optypeK='u' then
+        return exp(e2u(beta));
     end if;
-end proc;
-
-# isobaric-Id BGG operator for simple reflection
-isoBGG_dem := proc(rt::integer, f, LR::symbol := 'R') local ff; global optypeK;
-    return isoBGG(rt, f, LR)-f;
-end proc;
-
-# isobaric BGG operator for weyl words
-isoBGGweyl := proc(weyl::list, f, func:='isoBGG', LR::symbol := 'R')
-                 global optypeK; local i,temp,funct;
-	temp := f;
-	if type(f, list) then
-        funct := 'isoBGG_GKM';
-    else
-        funct := func;
-    end if;
-	for i from nops(weyl) to 1 by -1 do
-		temp := funct(weyl[i], temp, LR);
-	end do;
-	return temp;
+    error "expected K coordinates x or u";
 end proc:
 
+isoBGG := proc(rt::integer,f,$) global B; local q;
+    q := bundle_character(B[rt]);
+    return simplify((f-q*actK([rt],f))/(1-q));
+end proc:
+
+isoBGG_dem := proc(rt::integer,f,$);
+    return isoBGG(rt,f)-f;
+end proc:
+
+isoBGGweyl := proc(weyl::list,f,func:='isoBGG',$) local i,g;
+    if type(f,list) then error "expected a Borel representative" end if;
+    g := f;
+    for i from nops(weyl) to 1 by -1 do g := func(weyl[i],g) end do;
+    return g;
+end proc:
 
 # top double Grothendieck polynomial
-topK := proc () local k, j, i, temp; global R,P,optypeK;
-    if optypeK='u' then
-        if R = cat('A',rank(R)) then
-            return mul(mul(1-exp(-u[i]+e(j)), j = 1 .. dimr(R)-i), i = 1 .. dimr(R)-1);
-        elif R = cat('B',rank(R)) then
-            return mul(mul( (1-exp(u[i]-e(j)))*(1-exp(u[i]+e(j))),
-                                                  j = 1 .. i-1), i = 1 .. rank(R))
-                  *mul(1-exp( (u[i]-e(i))/2 ), i = 1 .. rank(R));
-        elif R = cat('C',rank(R)) then
-            return mul(mul(1-exp(u[i]-e(j)), j = 1 .. i), i = 1 .. rank(R))
-            *mul(mul(1-exp(u[i]+e(j)), j = 1 .. i-1), i = 1 .. rank(R));
-        elif R = G2 then
-            return (1-exp((-u[1]+u[2]-e2+e1)/2))*(1-exp(-u[2]+u[1]+e2-e3))
-            *(1-exp(-u[2]+u[1]+e1-e3))*(1-exp(-u[1]+u[2]+e2-e3))
-            *(1-exp(-u[1]+u[2]+e1-e3))*(1-exp(u[1]-2*u[2]+u[3]-e2+2*e1-e3));
+full_topK := proc() global R,B,optypeK; local i,j;
+    if R=A1 and optypeK='u' then
+        return 1-exp(e2u(B[1])/2-B[1]/2);
+    elif R=cat('A',rank(R)) and rank(R)>1 then
+        if optypeK='u' then
+            return mul(mul(1-exp(-u[i]+e(j)),j=1..dimr(R)-i),i=1..dimr(R)-1);
+        elif optypeK='x' then
+            return mul(mul(x[i]+y[j]-x[i]*y[j],j=1..dimr(R)-i),i=1..dimr(R)-1);
         end if;
-    elif optypeK='x' then
-        if R = cat('A',rank(R)) then
-            return mul(mul(x[i]+y[j]-x[i]*y[j], j = 1 .. dimr(R)-i), i = 1 .. dimr(R)-1);
-        elif R = cat('B',rank(R)) then
-#            return mul(mul( ((x[i]*y[j]-x[i]-y[j])/((x[i]-1)*(y[j]-1))) * ((x[i]-y[j])/(x[i]-1)) ),
-#                                                  j = 1 .. i-1), i = 1 .. rank(R))
-#                  *mul(1-exp( ((x[i]*y[j]-x[i]-y[j])/((x[i]-1)*(y[j]-1)))/2 ), i = 1 .. rank(R));
-        elif R = cat('C',rank(R)) then
-            return mul(mul( (x[i]*y[j]-x[i]-y[j])/((x[i]-1)*(y[j]-1)), j = 1 .. i), i = 1 .. rank(R))
-            *mul(mul((x[i]-y[j])/(x[i]-1), j = 1 .. i-1), i = 1 .. rank(R));
+    elif R=cat('C',rank(R)) then
+        if optypeK='u' then
+            return mul(mul(1-exp(u[i]-e(j)),j=1..i),i=1..rank(R))
+                 *mul(mul(1-exp(u[i]+e(j)),j=1..i-1),i=1..rank(R));
+        elif optypeK='x' then
+            return mul(mul((x[i]*y[j]-x[i]-y[j])/((x[i]-1)*(y[j]-1)),j=1..i),i=1..rank(R))
+                 *mul(mul((x[i]-y[j])/(x[i]-1),j=1..i-1),i=1..rank(R));
         end if;
     end if;
-    return -infinity;
+    error "no integral top-class formula in these coordinates; use Sage K.grothendieck_polynomial";
+end proc:
+
+topK := proc() global w0,Levi; local top_word;
+    top_word := minrep(w0,Levi);
+    if top_word=[] then return 1 end if;
+    return isoBGGweyl(inv(top_word).w0,full_topK());
+end proc:
+
+check_descentK := proc(f) global Levi; local j;
+    for j in Levi do
+        if simplify(actK([j],f)-f)<>0 then error "expected a Levi-invariant representative" end if;
+    end do;
 end proc:
 
 # double polynomial to GKM presentation in K-theory
 K2GKM := proc(f) local weyl; global reduw;
+    check_descentK(f);
     return ([seq(simplify(evK(weyl,f)), weyl = reduw)]);
 end proc:
 
 # enumerate Double Grothendieck polynomials
 schubertpolysK := proc () global SK; local w,f;
-  f:=topK();
+  f:=full_topK();
   for w in reduw do
 	 SK[w] := simplify(isoBGGweyl(inv(w).longest_elt(R),f));
   end do;
   print("The top double grothendieck poly is",f);
 end proc:
 
-# enumerate dual Double Grothendieck polynomials
-# (classes of the ideal sheaf of the boundary)
-schubertpolysKD := proc () global optype,SKD,SK,w0,R,P; local v,w,u,f,greater_weyl;
-    greater_weyl := strong_bruhat();
-    for w in reduw do
-        SKD[w] := isoBGGweyl(inv(w),SK[w0],'isoBGG_dem');
-#        u := w0.w;
-#        SKD[w] := 0;
-#        for v in greater_weyl[u] do
-#            SKD[w] := SKD[w]+(-1)^(nops(v)+nops(u))*SK[v];
-#        end do;
-        SKD[w] := actK(w0,SKD[w],'L');
-    end do;
-    print("The top dual double grothendieck poly is",SKD[w0]);
-end proc:
-
-# enumerate dual Double Grothendieck polynomials using BGG operators
-schubertpolysKD2 := proc () global SKD; local w,f;
-  f:=topK();
-  for w in reduw do
-	 SKD[w] := simplify(isoBGGweyl(inv(w).longest_elt(R),f,'isoBGG_dem'));
-  end do;
-  print("The top dual double grothendieck poly is",f);
-end proc:
-
-# strong_bruhat order
-strong_bruhat := proc() local beta,w,v,U; global reduw,P; option remember;
-    for w in inv(reduw) do;
-        U[w]:={w};
-        for beta in P do;
-            v:=e2ref(beta).w;
-            if nops(v)>nops(w) then
-                U[w] := {op(U[w]),op(U[v])};
-            end if;
+# Upper intervals in the parabolic Bruhat order, via root reflections.
+strong_bruhat := proc() local beta,w,v,U; global reduw,P,Levi; option remember;
+    for w in inv(reduw) do
+        U[w] := {w};
+        for beta in P do
+            v := minrep(e2ref(beta).w,Levi);
+            if nops(v)>nops(w) then U[w] := U[w] union U[v] end if;
         end do;
     end do;
-    return U;
+    return eval(U);
 end proc:
 
-# K-theoretic first Chern class for the line bundle L_a[i]
-c_K := proc(i::integer) global R,optypeK;
-   if optypeK='x' then
-       if R = cat('A',rank(R)) then
-           return (x[i+1]-x[i]+x[i+1]*x[i]);
-       end if;
-   elif optypeK='u' then
-        return 1-exp(-e2u(B[i]));
-   end if;
+# The Euler-dual basis consists of boundary ideals of the standard
+# Schubert varieties. Invert incidence on W^P, then translate by w0.
+schubertpolysKD := proc() global SKD,SK,w0,Levi,reduw;
+    local intervals,ideal,w,v,opposite;
+    intervals := strong_bruhat();
+    ideal := table();
+    for w in inv(reduw) do
+        ideal[w] := SK[w]-add(ideal[v],v=intervals[w] minus {w});
+    end do;
+    for w in reduw do
+        opposite := minrep(w0.w,Levi);
+        SKD[w] := actK(w0,ideal[opposite],'L');
+    end do;
 end proc:
 
-# K-theoretic top Chern class of the tangent bundle
-tangentK := proc() global optypeK,R,P;
-    if optypeK='x' then
-        if R = cat('A',rank(R)) then
-           return mul(mul((x[i]-x[j])/(x[i]-1),j=1..i-1),i=1..dimr(R));
-        end if;
-    elif optypeK='u' then
-        return mul(1-exp(e2u(b)),b=P);
-    end if;
-    return -infinity;
+c_K := proc(i::posint) global R,B,Levi; local j;
+    if i>rank(R) then error "invalid root index" end if;
+    for j in Levi do
+        if iprod(B[j],B[i])<>0 then error "the line bundle does not descend to G/P" end if;
+    end do;
+    return 1-bundle_character(-B[i]);
+end proc:
+
+tangentK := proc() global R,Levi; local b;
+    return mul(1-bundle_character(b),b=relative_roots(R,Levi));
 end proc:
 
 # Atiyah-Hirzebruch characteristic hom for double polynomials
@@ -187,6 +154,7 @@ end proc:
 
 # Atiyah-Hirzebruch characteristic hom for double polynomials
 P2XK2 := proc(f) local weyl, i; global reduw;
+    check_descentK(f);
     return col(add(evK([],isoBGGweyl(weyl,f,'isoBGG_dem'))*XK[weyl],weyl=reduw));
 end proc:
 
@@ -215,7 +183,7 @@ refK := proc(rt::integer, f::indexed) local v,i,j,k; global R,B; option remember
         elif coeffs(v)=-1 then
             return eval(v,[seq(e(i)=-dual(op(0,f)[i]),i=1..dimr(R))]);
         else
-            print("this function works only for classical types")
+            error "x and y require a signed-permutation action"
         end if;
     elif op(0,f)='u' then
         return e2u(reflect(B[rt],e(i)));
@@ -223,7 +191,7 @@ refK := proc(rt::integer, f::indexed) local v,i,j,k; global R,B; option remember
         return add(root_coords(reflect(B[rt], B[i]),R)[j]*a[j],
                                                    j = 1 .. rank(R));
     else
-        print("refK: not implemented");
+        error "unknown K-theory coordinate";
     end if;
 end proc:
 
@@ -250,6 +218,5 @@ actK := proc(weyl::list, f, LR::symbol := 'R') local ff,t,rt; global R,optypeK;
             end if;
         end if;
     end if;
-    print("error in actK:",weyl,f);
-    return -infinity;
+    error "unsupported coordinate system or action";
 end proc;

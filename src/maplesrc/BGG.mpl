@@ -1,17 +1,6 @@
 # # Comuting BGG operator and characteristic homomorphism
 # # by Shizuo Kaji
-# # version: 2007/12/10 12:30
-# # See the included demo maple worksheet for usage
-# # LIMITATION: due to computational complexity,
-# #       for type-E this script deal with G/P2 (not G/B)
-# #         where P2 is the maximal parabolic corr. to the second simple root
-
-# require coxeter and weyl package by J.Stembridge
-# http://www.math.lsa.umich.edu/~jrs/maple.html
-
-# Data files
-# E8data.m: load reduced words of E8 up to length 15, into a variable "redu"
-# E8data-P2.m: load reduced words of E8/P2, into a variable "redu"
+# Uses the coxeter and weyl packages by J. R. Stembridge.
 # E8gen.mpl: load definition for ring generators of E8/T
 
 # global variables:
@@ -42,16 +31,14 @@ gen2w := proc (f::polynom) global R,B; local i;
 end proc;
 
 # listup all the monomials of degree "deg" consisting of "gens", whose degrees are specified by "degs"
-list_monom := proc (gens::list, degs::list, deg::integer) local i, L;
- L := {};
- for i to nops(gens) do
-   if 0 < deg-degs[i] then
-     L := `union`(L, map2(`*`, gens[i], list_monom(gens, degs, deg-degs[i])))
-   elif deg-degs[i] = 0 then
-     L := `union`(L, {gens[i]});
-   end if;
- end do;
- return L;
+list_monom := proc(gens::list,degs::list,d::nonnegint) local e,m,L;
+    if d=0 then return {1} end if;
+    if gens=[] then return {} end if;
+    L := NULL;
+    for e from 0 to iquo(d,degs[1]) do
+        L := L,seq(gens[1]^e*m,m=procname(gens[2..-1],degs[2..-1],d-e*degs[1]));
+    end do;
+    return {L};
 end proc:
 
 # BGG operator for e-poly wrt any root
@@ -84,8 +71,7 @@ BGG_w := proc (rt::integer, f::polynom) local i, j, term;
 	    term[1] := op(1, f);
 	    return procname(rt, term[1])*add(term[1]^(i-1)*ref_rt(rt, term[1])^(op(2,f)-i),i=1..op(2,f));
     else
-        print("cannot compute BGG:",f);
-        return infinity;
+        error "unsupported input to the divided difference: %1", f;
     end if
 end proc;
 
@@ -141,47 +127,66 @@ ref := proc(weyl, f::polynom);
     return WeylFunc(weyl,f,ref_rt);
 end proc:
 
-# Schubert basis expansion
-Char := proc (f::polynom, func::procedure, roots::set, R) local weyl;
-    return add( WeylFunc(weyl, f, func)*X[weyl],
-	       weyl=PReducedWd(R, roots, degree(f))[degree(f)]);
-end proc;
-
-# Schubert basis expansion for poly in gam[i] and w[i]
-Char_w := proc (f::polynom) local temp, deg, i; global redu,R;
-	temp:=collect(gen2w(f), {seq(w[i], i=1..rank(R))});
-    if not type(temp, polynom) then
-        print('not polynomial', f); return -infinity;
+# Homogeneous components are selected by scaling the input variables.
+# A Schubert variable has degree equal to the length of its word.
+Char_components := proc(f::polynom, func::procedure, levels::list, dim::nonnegint,
+                        schubert::truefalse := false)
+    local q, var, scaled, part, d, result, word;
+    if f=0 then return 0 end if;
+    if schubert then
+        scaled := expand(subs([seq(var=q^nops(op(1,var))*var, var=indets(f,indexed))], eval(f,X[[]]=1)));
+    else
+        scaled := expand(subs([seq(var=q*var, var=indets(f))], f));
     end if;
-    deg := degree(temp);
-    if deg < 1 then return temp;
-	elif deg <> ldegree(temp) then
-		print("not homogeneous:", temp); return -infinity;
-    elif deg>nops(redu) then return 0;
-    end if;
-	return add(WeylFunc(weyl, temp, BGG_w)*X[weyl], weyl=redu[deg]);
-# for multi thread
-#	return Threads:-Add( WeylFunc(weyl, temp)*X[weyl], weyl=redu[deg] );
-end proc;
-
-# Schubert basis expansion for poly in "X[weyl]"
-Char_X := proc(f::polynom) local weyl,deg; global redu;
-    deg := deg_X(f);
-    if deg < 1 then return f;
-    elif deg>nops(redu) then return 0;
-    end if;
-  return add(WeylFunc(weyl, f, BGG_X)*X[weyl], weyl=redu[deg]);
+    result := coeff(scaled,q,0);
+    for d from 1 to min(dim,degree(scaled,q)) do
+        part := coeff(scaled,q,d);
+        if part=0 then next end if;
+        if d>nops(levels) then
+            error "degree %1 requires more reduced words; initialize through length %1", d
+        end if;
+        result := result + add(WeylFunc(word,part,func)*X[word],word=levels[d]);
+    end do;
+    return result;
 end proc:
 
-# Schubert basis expansion for poly in "e"
-Char_e := proc(f::polynom) local weyl,deg; global redu;
-    deg := degree(f);
-    if deg <1 then return f;
-	elif deg <> ldegree(f) then
-		print("not homogeneous:", f); return -infinity;
-    elif deg>nops(redu) then return 0;
-    end if;
-  return add(WeylFunc(weyl, f, BGG_e)*X[weyl], weyl=redu[degree(f)]);
+Char := proc(f::polynom, func::procedure, roots::set, R) local levels, dim, i, df;
+    if degree(f)<1 then return f end if;
+    for i in roots do
+        df := func(i,f);
+        if df<>0 and procname(df,func,{},R)<>0 then
+            error "the class does not descend through Levi node %1", i
+        end if;
+    end do;
+    dim := nops(relative_roots(R,roots));
+    levels := PReducedWd(R,roots,min(dim,degree(f)));
+    return Char_components(f,func,levels,dim);
+end proc:
+
+Char_w := proc(f::polynom) global redu, flagdim, Levi, R; local g,i,df;
+    g := gen2w(f);
+    for i in Levi do
+        df := BGG_w(i,g);
+        if df<>0 and Char(df,BGG_w,{},R)<>0 then error "class does not descend through Levi node %1", i end if;
+    end do;
+    return Char_components(g,BGG_w,redu,flagdim);
+end proc:
+
+Char_X := proc(f::polynom) global redu, flagdim, Levi, R; local var,word;
+    for var in indets(f) do
+        if not type(var,indexed) or op(0,var)<>X then error "expected Schubert variables" end if;
+        word := op(1,var);
+        if word<>minrep(reduce(word,R),Levi) then error "expected a minimal Schubert index" end if;
+    end do;
+    return Char_components(f,BGG_X,redu,flagdim,true);
+end proc:
+
+Char_e := proc(f::polynom) global redu, flagdim, Levi, R; local i,df;
+    for i in Levi do
+        df := BGG_e(i,f);
+        if df<>0 and Char(df,BGG_e,{},R)<>0 then error "class does not descend through Levi node %1", i end if;
+    end do;
+    return Char_components(f,BGG_e,redu,flagdim);
 end proc:
 
 # BGG operator for poly in "X[weyl]"
@@ -207,116 +212,104 @@ BGG_X := proc(rt::integer, f::polynom) local w,term,i;
 	    term[1] := op(1, f);
 	    return expand(procname(rt, term[1])*add(term[1]^(i-1)*ref_rt(rt, term[1])^(op(2,f)-i),i=1..op(2,f)));
     else
-	    print("Error in BGG_X:",f)
+	    error "unsupported Schubert expression: %1", f
     end if;
 end proc;
 
 
 # top (point) cohomology class
-top := proc (roots::set := {}) local k, j, i, RP, temp, lie_type; global R,P,reduw;
-	if not roots={} then
-       RP := relative_roots(R,roots);
-	   return (-1)^(nops(RP))*mul(i,i=RP)/nops(reduw);
-    end if;
-    temp := 1;
-	lie_type := name_of(R);
-    if lie_type = F4 then
-        return (-255887*gam[3]^4*gam[4]^3+178123*gam[4]^6)/173408256000;
-    elif lie_type = E7 then
-		temp := mul(t[i]-t[0], i = 1 .. 7);
-		for i to 6 do temp := temp*mul(t[i]-t[j], j = i+1 .. 7) end do;
-	    for i to 5 do
-		 for j from i+1 to 6 do
-			temp := temp*mul(t[i]+t[j]+t[k]-t[0], k = j+1 .. 7);
-	     end do;
-		end do;
-		return temp;
-    elif lie_type = E8 then
-		temp := mul(t[i], i = 1 .. 8);
-		for i to 7 do temp := temp*mul(t[i]-t[j], j = i+1 .. 8) end do;
-		for i to 7 do temp := temp*mul(t[i]+t[j]-t[0], j = i+1 .. 8) end do;
-		for i to 6 do
-			for j from i+1 to 7 do
-				temp := temp*mul(t[i]+t[j]+t[k]-t[0], k = j+1 .. 8)
-			end do;
-		end do;
-		return temp;
-    elif lie_type = G2 then
-		return (-9*w[1]^6+6*w[1]^5*w[2])/12;
-    elif lie_type = cat('A',rank(R)) then
-	     return mul(e(i)^(rank(R)-i+1), i = 1 .. rank(R));
-	elif lie_type = cat('B',rank(R)) then
-		 return (-1)^rank(R)*mul(e(i)^(2*i-1), i = 1 .. rank(R))/2^rank(R);
+top := proc (roots::set := Levi) local i, RP, lie_type, order; global R, B, P;
+    lie_type := name_of(R);
+    if roots <> {} then
+        RP := relative_roots(R,roots);
+        order := size(R)/size([seq(B[i],i=roots)]);
+        if lie_type in {G2,F4,E6,E7,E8} then return mul(-e2w(i),i=RP)/order end if;
+        return mul(-i,i=RP)/order;
+    elif lie_type in {G2,F4,E6,E7,E8} then
+        return mul(-e2w(i), i=P)/size(R);
+    elif lie_type = cat('A',rank(R)) and rank(R)>1 then
+        return mul(e(i)^(rank(R)-i+1), i=1..rank(R));
+    elif lie_type = cat('B',rank(R)) then
+        return (-1)^rank(R)*mul(e(i)^(2*i-1),i=1..rank(R))/2^rank(R);
     elif lie_type = cat('C',rank(R)) then
-		 return (-1)^rank(R)*mul(e(i)^(2*i-1), i = 1 .. rank(R));
-    else
-		return (-1)^(nops(P))*mul(i, i = P)/mul(i,i=degrees(R));
-    end if
-end proc;
+        return (-1)^rank(R)*mul(e(i)^(2*i-1),i=1..rank(R));
+    end if;
+    return mul(-i,i=P)/size(R);
+end proc:
 
 # enumerate Schubert polynomials by applying BGG to the top degree (or a given) class
-schubertpolys := proc(f::polynom := 0, weyl::list := []) global S, R, reduw;
-                    local w,func,top_class,top_weyl,i;
-  if(f=0) then
-  	  top_class := top();
-  else
-	  top_class := collect(gen2w(f), {seq(w[i], i=1..rank(R))});
-  end if;
-  if(weyl=[]) then
-      top_weyl  := longest_elt(R);
-  else
-      top_weyl := weyl;
-  end if;
-
-  S[[]] := 1;
-  if evalb(name_of(R) in {'G2','F4','E6','E7','E8'}) then
-  	 func:='BGG_w';
-  else
-	func:='BGG_e';
-  end if;
-    for w in reduw do
-        if nops(w)<=nops(top_weyl) then
-            S[w] := WeylFunc(inv(w).top_weyl, top_class, func);
+schubertpolys := proc(f::polynom := 0, weyl::list := [], $)
+    global S,R,reduw; local top_word,seed,word,suffix,func,d,full_top;
+    full_top := longest_elt(R);
+    top_word := `if`(weyl=[],full_top,reduce(weyl,R));
+    func := `if`(name_of(R) in {G2,F4,E6,E7,E8},BGG_w,BGG_e);
+    if f=0 then
+        if top_word<>full_top then error "a Schubert seed polynomial is required" end if;
+        seed := top({});
+    else
+        seed := expand(gen2w(f));
+        d := nops(top_word);
+        if degree(seed)<>d or ldegree(seed)<>d or WeylFunc(top_word,seed,func)<>1 then
+            error "the seed must be homogeneous of the indexed degree and have coefficient one"
         end if;
-  end do;
-  print("The top class is", top_weyl, top_class);
+        if top_word<>full_top and Char(seed,func,{},R)<>X[top_word] then
+            error "the seed must represent the specified Schubert class"
+        end if;
+    end if;
+    S := table();
+    for word in reduw do
+        suffix := inv(word).top_word;
+        if nops(word)+nops(suffix)=nops(top_word) then
+            S[word] := WeylFunc(suffix,seed,func);
+        end if;
+    end do;
 end proc:
 
 # polynomial representatives in given generators for Schubert classes in a given degree
-Schubert_Polynomials := proc (gens::list, deg::integer) local i,j,v,temp,M,L,A,V,degs,LHS;
- L:=[]; A:=[];
- degs := map(degree, map(gen2w, gens));
- M := convert(list_monom(gens, degs, deg), `list`);
- for i from 1 to nops(M) do
-  temp := Char_w(M[i]);
-  L:=[op(L), M[i] = temp];
-  v := vector(nops(redu[deg])+nops(M), 0);
-  v[nops(redu[deg])+i] := 1;
-  for j to nops(redu[deg]) do
-     v[j] := coeff(temp, X[redu[deg][j]]);
-  end do;
-  A := [op(A), convert(v, list)];
- end do;
- A := LinearAlgebra[HermiteForm](Matrix(A));
-# for printing
- V := [];
-    for v in convert(A, `listlist`) do
-        LHS:= add(v[i]*X[redu[deg][i]], i=1..nops(redu[deg]));
-        if(LHS <> 0) then
-            V := [op(V), LHS = add(v[nops(redu[deg])+i]*M[i], i=1..nops(M))];
+Schubert_Polynomials := proc(gens::list,deg::nonnegint) global redu,flagdim;
+    local i,j,k,f,degs,monoms,words,n,m,A,d,E,U,relations,seed;
+    if deg=0 then return [1=1] end if;
+    degs := [];
+    for seed in gens do
+        f := expand(gen2w(seed));
+        if f=0 or degree(f)<1 or degree(f)<>ldegree(f) then
+            error "expected homogeneous generators of positive degree"
         end if;
-  end do;
-  return V;
+        degs := [op(degs),degree(f)];
+    end do;
+    monoms := convert(list_monom(gens,degs,deg),list);
+    if deg>flagdim then return [seq(0=f,f=monoms)] end if;
+    if deg>nops(redu) then error "initialize through degree %1",deg end if;
+    words := redu[deg]; n := nops(words); m := nops(monoms);
+    if m=0 then return [] end if;
+    A := Matrix(m,n); d := 1;
+    for i to m do
+        f := Char_w(monoms[i]);
+        for j to n do
+            A[i,j] := coeff(f,X[words[j]]);
+            d := ilcm(d,denom(A[i,j]));
+        end do;
+    end do;
+    # Integral pairs (v,c) satisfy -v + c A = 0. The final m rows of
+    # the unimodular row transformation span the integer left kernel.
+    E := Matrix(n+m,n);
+    for j to n do E[j,j] := -d end do;
+    for i to m do for j to n do E[n+i,j] := d*A[i,j] end do end do;
+    U := LinearAlgebra:-HermiteForm(E,method='integer',output='U');
+    relations := LinearAlgebra:-HermiteForm(U[n+1..n+m,1..n+m],method='integer');
+    return [seq(add(relations[k,j]*X[words[j]],j=1..n)
+                =add(relations[k,n+i]*monoms[i],i=1..m),k=1..m)];
 end proc:
 
-
-
 ## initialization for Lie types (using Toda-Watanabe basis for exceptional types)
-setup := proc (lie_type, roots::set := {}, upto::integer := 0) local i,S;
-		global R, P, B, x, u, z, t, udim, gam, rho, redu, reduw;
+setup := proc (lie_type, roots::set := {}, upto::nonnegint := 0) local i;
+		global R, P, B, x, u, z, t, S, udim, flagdim, Levi, gam, rho, redu, reduw;
   forget(ref_weight);
   forget(ref_weyl);
-  unassign('gam','t','x','S','rho');
+  unassign('gam','t','x','u','z','S','rho');
+  if lie_type=E8 and roots={} and upto=0 then
+      error "E8/B has 696729600 elements; specify a positive length bound or Levi nodes"
+  end if;
 
 # type G2
   if lie_type = G2 then
@@ -368,18 +361,21 @@ setup := proc (lie_type, roots::set := {}, upto::integer := 0) local i,S;
 # type E8 / P2
   elif lie_type = E8 then
     R := linalg[transpose](cartan_matrix(lie_type));
-	read "E8data-p2.m";
-	read "E8gen.mpl";
+    if FileTools:-Exists("src/maplesrc/E8gen.mpl") then
+        read "src/maplesrc/E8gen.mpl";
+    else
+        read "E8gen.mpl";
+    end if;
   else
     R := lie_type;
   end if;
 
   B := base(R);
-  P := pos_roots(lie_type);
-  udim := `if`(upto>0,upto,nops(P));
-  if not lie_type = E8 then
-      redu := PReducedWd(R, roots, udim);
-  end if;
+  P := pos_roots(R);
+  Levi := roots;
+  flagdim := nops(relative_roots(R,roots));
+  udim := `if`(upto>0,min(upto,flagdim),flagdim);
+  redu := PReducedWd(R,roots,udim);
   reduw := [[],seq(op(i),i=redu)];
   print(lie_type, "mod the parabolic w.r.t", roots);
   return diagram(R);
@@ -387,8 +383,8 @@ end proc;
 
 # apply function to w-poly by derivation rule
 deriv := proc (f::polynom, func) local i, j, term;
-    if degree(f) < 1 then return f;
-    elif degree(f) = 1 then return func(f);
+    if degree(f) < 1 then return 0;
+    elif type(f,name) or type(f,indexed) then return func(f);
     elif op(0, f) = `+` then
 		return expand(map(procname, f, func));
     elif op(0, f) = `*` then
@@ -407,8 +403,7 @@ deriv := proc (f::polynom, func) local i, j, term;
     elif op(0, f) = `^` then
 	    return procname(op(1,f),func)*op(2,f)*op(1,f)^(op(2,f)-1);
     else
-        print("cannot compute deriv:",f);
-        return infinity;
+        error "unsupported input to the derivation: %1", f;
     end if
 end proc;
 
@@ -425,8 +420,7 @@ grad:=proc(f::polynom, G::polynom) local idx;
       elif op(0, G) = `^` then
         return(  procname(procname(f,op(1,G)), op(1,G)^(op(2,G)-1) )  );
       else
-        print("cannot compute grad w.r.t.:",G);
-        return infinity;
+        error "unsupported differential operator: %1", G;
       end if
 end proc:
 

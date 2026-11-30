@@ -16,5 +16,11 @@ with fast conversions between them.  Start with :class:`FlagManifold`::
 from .roots import RootData
 from .weyl import WeylQuotient
 from .flag import FlagManifold
+from .presentation import BorelPresentation
+from .invariants import icosahedral_invariants, invariant_expansion, steenrod_P1
+from .symmetric import newton_power_sum
 
-__all__ = ['FlagManifold', 'RootData', 'WeylQuotient']
+__all__ = [
+    'FlagManifold', 'RootData', 'WeylQuotient', 'BorelPresentation',
+    'icosahedral_invariants', 'invariant_expansion', 'newton_power_sum', 'steenrod_P1',
+]

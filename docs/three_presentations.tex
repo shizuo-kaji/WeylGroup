@@ -1,0 +1,48 @@
+% Build from docs/: latex three_presentations.tex && dvisvgm --no-fonts --exact three_presentations.dvi
+\PassOptionsToPackage{dvisvgm}{expl3}
+\documentclass[dvisvgm]{article}
+\usepackage{tikz}
+\pagestyle{empty}
+\usepackage{amsmath,amssymb}
+\usetikzlibrary{arrows.meta}
+\definecolor{ink}{HTML}{182D42}
+\definecolor{ruleline}{HTML}{526578}
+\definecolor{borel}{HTML}{175A87}
+\definecolor{schub}{HTML}{92471C}
+\definecolor{gkm}{HTML}{21694E}
+\begin{document}
+\begin{tikzpicture}[text=ink, font=\sffamily,
+  box/.style={draw=#1,fill=#1!6!white,rounded corners=4pt,
+    line width=.9pt,align=center,text width=4.0cm,minimum height=2.05cm,inner sep=4pt},
+  arrow/.style={-{Stealth[length=5.5pt]},line width=.85pt,draw=ruleline},
+  label/.style={align=center,font=\small\sffamily,fill=white,inner sep=2pt}]
+  % Opaque canvas keeps the formulas readable in dark-mode Markdown viewers.
+  \fill[white] (-7.55,-1.45) rectangle (7.55,5.72);
+  \node[box=borel] (B) at (0,4.35) {
+    {\bfseries\color{borel} Borel presentation}\\[4pt]
+    $S_x^{W_P}\otimes_{S_x^W} S_y$\\[2pt]
+    {\small polynomial representatives}};
+  \node[box=schub] (S) at (-5.00,0) {
+    {\bfseries\color{schub} Schubert presentation}\\[4pt]
+    $\displaystyle\sum_{w\in W^P} c_w(y)\, X_w$\\[2pt]
+    {\small coefficients in $S_y$}};
+  \node[box=gkm] (G) at (5.00,0) {
+    {\bfseries\color{gkm} GKM presentation}\\[4pt]
+    $f_v-f_{s_\alpha v}\in (\alpha)$\\[2pt]
+    {\small values at the fixed points}};
+
+  \draw[arrow] (B.west) -| (S.north);
+  \node[label,anchor=south] at (-5.00,4.47) {Divided differences};
+  \node[label] at (-5.00,2.60) {$c_w=(\partial_w f)|_{x=y}$};
+  \draw[arrow] (S.north east) -- (B.south west);
+  \node[label,anchor=west] at (-2.65,2.20) {Double Schubert\\polynomials};
+  \draw[arrow] (B.east) -| (G.north);
+  \node[label,anchor=south] at (5.00,4.47) {Fixed-point restriction};
+  \node[label] at (5.00,2.60) {$f_v=(v\cdot_x f)|_{x=y}$};
+
+  \draw[arrow] ([yshift=5pt]S.east) -- ([yshift=5pt]G.west);
+  \node[label,anchor=south] at (0,.24) {Billey's formula};
+  \draw[arrow] ([yshift=-5pt]G.west) -- ([yshift=-5pt]S.east);
+  \node[label,anchor=north] at (0,-.24) {Bruhat triangular inversion};
+\end{tikzpicture}
+\end{document}

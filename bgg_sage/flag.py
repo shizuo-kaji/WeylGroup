@@ -2,7 +2,9 @@ r"""
 The front-end class :class:`FlagManifold`.
 """
 
-from sage.all import QQ, ZZ, SageObject, prod
+from functools import cached_property
+
+from sage.all import QQ, SageObject, identity_matrix, prod
 
 from .roots import RootData
 from .weyl import WeylQuotient
@@ -36,15 +38,21 @@ class FlagManifold(SageObject):
         Flag manifold A3/P{1,3}
     """
 
-    def __init__(self, cartan_type, parabolic=(), coordinates=None, product_method='gkm', max_length=None):
+    def __init__(self, cartan_type, parabolic=(), coordinates=None, product_method='gkm'):
         self.root_data = RootData(cartan_type)
         self.cartan_type = self.root_data.cartan_type
-        self.parabolic = tuple(sorted(int(j) for j in parabolic))
-        self.coordinates = coordinates or self.root_data.default_coordinates()
-        self.weyl = WeylQuotient(self.root_data, self.parabolic, max_length=max_length)
+        if product_method not in ('gkm', 'equivariant', 'borel'):
+            raise ValueError("product_method must be 'gkm', 'equivariant' or 'borel'")
+        if coordinates is None:
+            coordinates = self.root_data.default_coordinates()
+        self.coordinates = self.root_data.coordinates(coordinates).name
+        self.parabolic = self.root_data.parabolic_nodes(parabolic)
+        self._rho = (1,) * self.root_data.rank
+        self._parabolic_weight = tuple(int(i not in self.parabolic) for i in self.root_data.index_set)
         self.product_method = product_method
         self._cache = {}
         self._frameworks = {}
+        self._schubert_cache = {}
 
     def _repr_(self):
         t = self.cartan_type
@@ -55,10 +63,15 @@ class FlagManifold(SageObject):
 
     def dimension(self):
         """Complex dimension (= length of the longest element of `W^P`)."""
-        return self.weyl.max_length
+        return len(self.root_data.relative_roots(self.parabolic))
 
     def euler_characteristic(self):
-        return self.weyl.size
+        return self.root_data.weyl_group_index(self.parabolic)
+
+    @cached_property
+    def weyl(self):
+        """The complete set of minimal representatives; enumerated on first access."""
+        return WeylQuotient(self.root_data, self.parabolic)
 
     def elements(self):
         """Canonical (lexicographically minimal) reduced words of `W^P`, by length."""
@@ -78,6 +91,7 @@ class FlagManifold(SageObject):
         F = self._cache.get('full')
         if F is None:
             F = FlagManifold(self.cartan_type, (), self.coordinates, self.product_method)
+            F._schubert_cache = self._schubert_cache
             self._cache['full'] = F
         return F
 
@@ -93,6 +107,21 @@ class FlagManifold(SageObject):
             self._cache['H'] = H
         return H
 
+    def borel_presentation(self, base_ring=QQ, equivariant=False):
+        r"""Present ordinary or torus-equivariant cohomology by generators and relations.
+
+        Use ``QQ``, ``ZZ``, or a prime field ``GF(p)``. In the equivariant case
+        the flag's coordinates specify the torus parameters. See
+        :class:`~bgg_sage.presentation.BorelPresentation` for the result.
+        """
+        from .presentation import BorelPresentation
+        if not isinstance(equivariant, bool):
+            raise TypeError("equivariant must be True or False")
+        key = ('borel_presentation', base_ring, equivariant)
+        if key not in self._cache:
+            self._cache[key] = BorelPresentation(self, base_ring, equivariant)
+        return self._cache[key]
+
     def equivariant_cohomology(self):
         """`T`-equivariant rational cohomology `H_T^*(G/P)`."""
         H = self._cache.get('HT')
@@ -102,13 +131,20 @@ class FlagManifold(SageObject):
             self._cache['HT'] = H
         return H
 
-    def k_theory(self):
-        """`T`-equivariant `K`-theory `K_T(G/P)\\otimes\\QQ`."""
-        K = self._cache.get('KT')
+    def k_theory(self, coordinates=None):
+        """`T`-equivariant `K`-theory `K_T(G/P)\\otimes\\QQ`.
+
+        The exponent lattice must contain the weight lattice of the simply connected group:
+        by default ``'e'`` is used for types A, C (when the flag uses ``'e'``) and the
+        fundamental weights ``'w'`` otherwise (see :mod:`bgg_sage.ktheory`)."""
+        from .ktheory import EquivariantKTheory
+        if coordinates is None:
+            coordinates = EquivariantKTheory.default_coordinates(self)
+        key = ('KT', coordinates)
+        K = self._cache.get(key)
         if K is None:
-            from .ktheory import EquivariantKTheory
-            K = EquivariantKTheory(self)
-            self._cache['KT'] = K
+            K = EquivariantKTheory(self, coordinates)
+            self._cache[key] = K
         return K
 
     # ------------------------------------------------------------------
@@ -122,13 +158,12 @@ class FlagManifold(SageObject):
 
     def _single_top_internal(self):
         r"""A Borel representative `T` of the point class of `G/B` with `\partial_{w_0}T=1`."""
-        F = self.full_flag()
-        T = F._cache.get('single_top')
+        T = self._schubert_cache.get('single_top')
         if T is not None:
             return T
-        P = F._framework(False)
-        rd = F.root_data
-        typ, n = F._type()
+        P = self._framework(False)
+        rd = self.root_data
+        typ, n = self._type()
         d = rd.ambient_dimension
         eps = [P.ambient_x([1 if j == k else 0 for j in range(d)]) for k in range(d)]
         T = None
@@ -144,68 +179,45 @@ class FlagManifold(SageObject):
             w1 = P.weight_x((1, 0))
             w2 = P.weight_x((0, 1))
             T = (-3 * w1 ** 6 + 2 * w1 ** 5 * w2) / 4
-        if T is not None and typ in ('D', 'G') and not F._check_top(T, P):
+        if T is not None and typ in ('D', 'G') and not self._check_top(T, P):
             T = None
         if T is None:
             T = prod((P.root_x(b.root) for b in rd.positive_roots), P.Ri.one())
             T = T / rd.weyl_group_order()
-        F._cache['single_top'] = T
+        self._schubert_cache['single_top'] = T
         return T
 
     def _check_top(self, T, P):
-        W = self.full_flag().weyl
-        g = T
-        for i in reversed(W.words[W.longest]):
-            g = P.ddx(self.root_data.position[i], g)
-        return g == 1
+        rd = self.root_data
+        if not T.is_homogeneous() or T.degree() != rd.number_of_positive_roots():
+            return False
+        word = rd.dominant_word((-1,) * rd.rank)
+        for p in reversed(rd.word_positions(word)):
+            T = P.ddx(p, T)
+        return T == 1
 
     def set_top_class(self, f):
-        r"""Use the Borel polynomial ``f`` (ordinary ring, `\partial_{w_0}f=1`) as the top
-        class for single Schubert polynomials (Maple ``schubertpolys(f)``)."""
-        F = self.full_flag()
-        P = F._framework(False)
+        r"""Choose a homogeneous ordinary point representative of the full flag.
+
+        Its degree must be the number of positive roots and its longest divided
+        difference must equal one. It determines the single and double Schubert
+        representatives, including on parabolic quotients.
+        """
+        P = self._framework(False)
         T = P.to_internal(f)
-        if not F._check_top(T, P):
-            raise ValueError("the polynomial does not satisfy d_{w0} f = 1")
-        F._cache['single_top'] = T
-        F._cache.pop('single', None)
-        F._cache.pop('double', None)
-        F._cache.pop('double_top', None)
-
-    def _single_schubert_internal(self):
-        """dict ``full index -> S_w`` (internal coordinates), computed top-down on G/B."""
-        F = self.full_flag()
-        D = F._cache.get('single')
-        if D is not None:
-            return D
-        D = F._top_down(F._single_top_internal(), F._framework(False))
-        F._cache['single'] = D
-        return D
-
-    def _top_down(self, top, P):
-        W = self.weyl
-        w0 = W.longest
-        D = {w0: top}
-        for l in range(W.max_length, 0, -1):
-            for k in W.level(l):
-                g = D.get(k)
-                if g is None:
-                    continue
-                for j in W.right_descents(k):
-                    u = W.right_multiply(k, j)
-                    if u not in D:
-                        D[u] = P.ddx(j, g)
-        return D
+        if not self._check_top(T, P):
+            raise ValueError("the top class must be homogeneous of top degree with longest divided difference one")
+        self._schubert_cache.clear()
+        self._schubert_cache.update(single_top=T, custom_top=True)
 
     def _double_top_internal(self):
         r"""Borel representative `\mathfrak S_{w_0}(x,y)` of the point class at `w_0`."""
-        F = self.full_flag()
-        T = F._cache.get('double_top')
+        T = self._schubert_cache.get('double_top')
         if T is not None:
             return T
-        P = F._framework(True)
-        rd = F.root_data
-        typ, n = F._type()
+        P = self._framework(True)
+        rd = self.root_data
+        typ, n = self._type()
         d = rd.ambient_dimension
         unit = lambda k: [1 if j == k else 0 for j in range(d)]
         xs = [P.ambient_x(unit(k)) for k in range(d)]
@@ -219,58 +231,76 @@ class FlagManifold(SageObject):
             T *= prod((xs[i] + ys[j] for i in range(n) for j in range(i + 1, n)), one)
             if typ == 'B':
                 T = T / 2 ** n
-        if T is None:
-            T = F._double_top_general()
-        F._cache['double_top'] = T
+        self._schubert_cache['double_top'] = T
         return T
 
-    def _double_top_general(self):
-        r"""Solve `\sum_u c_u(y)S_u(x)` = point class at `w_0`, using
-        `S_u(x)=\sum_{u=v\cdot w}S_v(y)X_w` (unitriangular in the left weak order)."""
-        W = self.weyl
-        P1 = self._framework(True)
-        single = self._single_schubert_internal()
-        Ri = P1.Ri
-        Sx = {k: P1.embed_x(g, Ri) for k, g in single.items()}
-        Sy = {k: P1.at_identity(g) for k, g in Sx.items()}
-        acc = {}
-        coeff = {}
-        zero = P1.S.zero()
-        for l in range(W.max_length, -1, -1):
-            for u in W.level(l):
-                c = P1.S.one() if l == W.max_length else -acc.pop(u, zero)
-                if not c:
+    def _schubert_internal(self, k, equivariant):
+        """Borel representative at one minimal coset representative."""
+        return self._schubert_word(self.weyl.words[k], equivariant)
+
+    def _schubert_word(self, word, equivariant):
+        P = self._framework(equivariant)
+        if not word:
+            return P.Ri.one()
+        rd = self.root_data
+        typ, _ = self._type()
+        custom = self._schubert_cache.get('custom_top', False)
+        # A chamber is determined by w^{-1}(rho). Right multiplication by
+        # s_i acts on this weight by a single reflection, even on G/P.
+        chamber = rd.act_on_weight(word, self._rho, inverse=True)
+        cache = self._schubert_cache.setdefault('double' if equivariant else 'single', {})
+        if chamber in cache:
+            return cache[chamber]
+        if equivariant and (custom or typ not in ('A', 'B', 'C')):
+            result = self._double_from_single(word)
+        elif not equivariant and not custom and typ not in ('A', 'B', 'C', 'D', 'F', 'G'):
+            result = self.cohomology()._averaged_schubert(word)
+        else:
+            # Walk from w to the longest element along right ascents. A
+            # representative already computed on this path supplies the seed.
+            path = []
+            while chamber not in cache:
+                p = next((i for i, c in enumerate(chamber) if c > 0), None)
+                if p is None:
+                    cache[chamber] = (self._double_top_internal() if equivariant
+                                      else self._single_top_internal())
+                    break
+                path.append((chamber, p))
+                chamber = rd.reflect_weight(p, chamber)
+            result = cache[chamber]
+            for chamber, p in reversed(path):
+                result = P.ddx(p, result)
+                cache[chamber] = result
+            return result
+        cache[chamber] = result
+        return result
+
+    def _double_from_single(self, word):
+        r"""Invert S_w(x) = sum S_v(y) X_z over the length-additive factorizations w=vz.
+
+        A left descent of z moves its first reflection to the end of v. Each
+        suffix represents one factorization, even if z has several reduced words.
+        """
+        rd = self.root_data
+        P = self._framework(True)
+        result = P.embed_x(self._schubert_word(word, False), P.Ri)
+        chamber = rd.act_on_weight(word, self._rho)
+        seen = {chamber}
+        frontier = [(chamber, ())]
+        while frontier:
+            suffix, prefix = frontier.pop()
+            for p, c in enumerate(suffix):
+                if c >= 0:
                     continue
-                coeff[u] = c
-                # all proper suffixes w of u, with u = v . w
-                seen = {u: 0}
-                frontier = [u]
-                while frontier:
-                    new = []
-                    for z in frontier:
-                        v = seen[z]
-                        for p in W.left_descents(z):
-                            z2 = W.left[p][z]
-                            if z2 in seen:
-                                continue
-                            v2 = W.right_multiply(v, p)
-                            seen[z2] = v2
-                            new.append(z2)
-                            acc[z2] = acc.get(z2, zero) + c * Sy[v2]
-                    frontier = new
-        T = Ri.zero()
-        for u, c in coeff.items():
-            T += P1.embed_y(c) * Sx[u]
-        return T
-
-    def _double_schubert_internal(self):
-        F = self.full_flag()
-        D = F._cache.get('double')
-        if D is not None:
-            return D
-        D = F._top_down(F._double_top_internal(), F._framework(True))
-        F._cache['double'] = D
-        return D
+                shorter = rd.reflect_weight(p, suffix)
+                if shorter in seen:
+                    continue
+                seen.add(shorter)
+                longer = prefix + (rd.index_set[p],)
+                coefficient = P.x_to_y(self._schubert_word(longer, False))
+                result -= P.embed_y(coefficient) * self._schubert_word(rd.dominant_word(shorter), True)
+                frontier.append((shorter, longer))
+        return result
 
     # ------------------------------------------------------------------
     #  Weyl group utilities (Maple WeylOps)
@@ -278,32 +308,53 @@ class FlagManifold(SageObject):
     def minimal_representative(self, w):
         """Canonical reduced word of the minimal representative of the coset `wW_P`
         (Maple ``minrep`` / ``reduce``)."""
-        return self.weyl.words[self.weyl.element(w)]
+        rd = self.root_data
+        return rd.dominant_word(rd.act_on_weight(w, self._parabolic_weight))
 
     reduce = minimal_representative
 
     def length(self, w):
-        return self.weyl.lengths[self.weyl.element(w)]
+        return len(self.minimal_representative(w))
 
     def multiply(self, u, v):
-        """Canonical word of `u\\cdot v` (cosets for `G/P`)."""
-        W = self.weyl
-        return W.words[W.left_word_multiply(W.words[W.element(u)], W.element(v))]
+        """Canonical word of `u\\cdot v` in the full Weyl group."""
+        if self.parabolic:
+            raise ValueError("cosets do not have a group product; use left_word_action")
+        return self.left_word_action(u, v)
+
+    def left_word_action(self, word, v):
+        """Minimal representative of the left action of a Weyl word on a coset."""
+        rd = self.root_data
+        point = rd.act_on_weight(v, self._parabolic_weight)
+        return rd.dominant_word(rd.act_on_weight(word, point))
 
     def inverse(self, w):
-        return self.weyl.words[self.weyl.inverse(self.weyl.element(w))]
+        if self.parabolic:
+            raise ValueError("inverse is only defined for the full Weyl group")
+        rd = self.root_data
+        return rd.dominant_word(rd.act_on_weight(w, self._rho, inverse=True))
 
     def left_descents(self, w):
         rd = self.root_data
-        return [rd.index_set[p] for p in self.weyl.left_descents(self.weyl.element(w))]
+        v = rd.act_on_weight(w, self._parabolic_weight)
+        return [i for i, c in zip(rd.index_set, v) if c < 0]
 
     def right_descents(self, w):
         """Right descent set (Maple ``descent``)."""
         rd = self.root_data
-        return [rd.index_set[p] for p in self.weyl.right_descents(self.weyl.element(w))]
+        word = self.minimal_representative(w) if self.parabolic else w
+        v = rd.act_on_weight(word, self._rho, inverse=True)
+        return [i for i, c in zip(rd.index_set, v) if c < 0]
 
     def bruhat_le(self, u, v):
-        return self.weyl.bruhat_le(self.weyl.element(u), self.weyl.element(v))
+        rd = self.root_data
+        # Greedily strip left descents of u along a reduced word for v
+        # (the subword criterion for the minimal representatives).
+        point = rd.act_on_weight(u, self._parabolic_weight)
+        for p in rd.word_positions(self.minimal_representative(v)):
+            if point[p] < 0:
+                point = rd.reflect_weight(p, point)
+        return point == self._parabolic_weight
 
     def positive_roots(self):
         """Positive roots in root coordinates."""
@@ -312,41 +363,36 @@ class FlagManifold(SageObject):
     def relative_positive_roots(self):
         r"""`\Phi^+\setminus\Phi_P^+` (Maple ``relative_roots``): the weights of
         `T_{eP}(G/P)`."""
-        rd = self.root_data
-        J = set(self.parabolic)
-        return [b.root for b in rd.positive_roots
-                if not all(c == 0 or rd.index_set[q] in J for q, c in enumerate(b.root))]
+        return [b.root for b in self.root_data.relative_roots(self.parabolic)]
 
     def reflection_word(self, root):
-        """Canonical word of the reflection `s_\\beta` (Maple ``e2ref``); for `G/P` the
-        minimal representative of `s_\\beta W_P`."""
+        """Canonical word of the reflection in the given root of the Weyl group."""
         rd = self.root_data
-        c = tuple(int(x) for x in root)
-        if rd.is_negative(c):
-            c = tuple(-x for x in c)
-        b = rd.positive_roots[rd.root_index(c)]
-        return self.weyl.words[self.weyl.reflect(b, 0)]
+        b = rd.positive_root(root)
+        pairing = sum(b.coroot)
+        return rd.dominant_word(tuple(1 - pairing * x for x in b.weight))
 
     def one_line(self, w):
-        r"""One-line notation for classical types (``'e'`` coordinates):
-        the list `[\pm\pi(1),\dots]` with `w(\varepsilon_i)=\pm\varepsilon_{\pi(i)}` (Maple ``oneline``)."""
-        if self.coordinates != 'e':
-            raise ValueError("one-line notation needs 'e' coordinates")
-        P = self._framework(False)
-        F = self.full_flag()
-        M = P.element_matrix(F.weyl, F.weyl.element(w))
-        out = []
-        for j in range(M.ncols()):
-            nz = [(i, c) for i, c in enumerate(M.column(j)) if c]
-            if len(nz) != 1 or nz[0][1] not in (1, -1):
-                raise ValueError("not a signed permutation")
-            out.append(int(nz[0][1]) * (nz[0][0] + 1))
-        return out
+        r"""Signed one-line notation in the ambient basis, with w(e_i) = sign * e_j."""
+        coords = self.root_data.coordinates('e')
+        positions = self.root_data.word_positions(w)
+        if any(coords.signed_reflections[p] is None for p in positions):
+            matrix = identity_matrix(QQ, coords.dimension)
+            for p in positions:
+                matrix = matrix * coords.reflection[p]
+            perm = coords.signed_permutation(matrix)
+            if perm is None:
+                raise ValueError("this Weyl element is not a signed permutation in the ambient basis")
+            return [sign * (j + 1) for j, sign in perm]
+        images = list(range(1, coords.dimension + 1))
+        for p in positions:
+            perm = coords.signed_reflections[p]
+            images = [sign * images[j] for j, sign in perm]
+        return images
 
     def weyl_action_on_weight(self, w, lam):
-        """`w(\\lambda)` for a weight in weight coordinates."""
-        F = self.full_flag()
-        return F.weyl.weight_action(F.weyl.element(w), tuple(lam))
+        """Apply the Weyl word to a weight in fundamental-weight coordinates."""
+        return self.root_data.act_on_weight(w, lam)
 
     # ------------------------------------------------------------------
     #  graphs and generators

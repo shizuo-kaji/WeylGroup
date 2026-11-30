@@ -57,10 +57,16 @@ a2z := proc(f::polynom);
 	return eval(f,[seq(a[j]=z[j], j = 1 .. rank(R))]);
 end proc:
 
+z2a := proc(f::polynom);
+    return eval(f,[seq(z[j]=a[j],j=1..rank(R))]);
+end proc:
+
 # BGG operator on GKM poly
-BGG_GKM := proc(rt::integer, f::list(polynom), LR::symbol := 'R') local j,k,ff,v,u; global reduw, R, B, optype; option remember;
+BGG_GKM := proc(rt::integer, f::list(polynom), LR::symbol := 'R') local j,k,ff,v,u; global reduw, R, B, optype, Levi; option remember;
+  if nops(f)<>nops(reduw) then error "expected one value per fixed point" end if;
   ff := [seq(0,j=1..nops(reduw))];
   if LR='R' then
+    if Levi<>{} then error "right GKM operators require G/B" end if;
 	for j from 1 to nops(reduw) do
 		u := reflect(seq(B[reduw[j][k]],k=1..nops(reduw[j])),B[rt]);
 		member(reduw[j].[rt],reduw,'v');
@@ -72,7 +78,7 @@ BGG_GKM := proc(rt::integer, f::list(polynom), LR::symbol := 'R') local j,k,ff,v
 	end do;
   elif LR='L' then
 	for j from 1 to nops(reduw) do
-		member([rt].reduw[j], reduw,'v');
+		member(minrep([rt].reduw[j], Levi), reduw,'v');
         if optype = 'e' then
             ff[j]:=simplify((f[j]-subs({seq(e(i)=reflect(B[rt],e(i))
                                             ,i=1..dimr(R))},f[v]))/B[rt]);
@@ -81,7 +87,7 @@ BGG_GKM := proc(rt::integer, f::list(polynom), LR::symbol := 'R') local j,k,ff,v
                                             ,i=1..nops(B))},f[v]))/a[rt]);
         end if;
 	end do;
-  end if;
+  else error "expected side L or R" end if;
   return ff;
 end proc:
 
@@ -89,10 +95,10 @@ end proc:
 BGGT_e := proc(rt::integer, f::polynom, LR::symbol := 'R')
   if LR='R' then
     return -simplify((f - act([rt], f))/e2x(B[rt]));
-  else
+  elif LR='L' then
     return simplify((f - act([rt], f, 'L'))/B[rt]);
   end if;
-  return -infinity;
+  error "expected side L or R";
 end proc;
 #
 BGGT_a := proc(rt::integer, f::polynom, LR::symbol := 'R')
@@ -101,43 +107,13 @@ BGGT_a := proc(rt::integer, f::polynom, LR::symbol := 'R')
   else
       return simplify((f - act([rt], f, 'L'))/a[rt]);
   end if;
-  return -infinity;
+  error "expected side L or R";
 end proc;
 
 # BGG operator for poly in "X[weyl]"
-BGGT_X := proc(rt::integer, f::polynom, LR::symbol := 'R') local ff,w,term;
-    if degree(f) < 1 then
-        return 0;
-    elif LR = 'L' then
-        if optype = 'e' then
-            return (f-act([rt],f,'L'))/B[rt];
-        else
-            return (f-act([rt],f,'L'))/a[rt];
-        end if;
-    elif LR ='R' then
-        if type(f, 'indexed') and op(0,f)=`X` then
-            w:=op(1,f).[rt];
-            if nops(w)=0 then return 1;
-            elif nops(w) < nops(op(1,f)) then return(X[w]);
-            else return 0;
-            end if;
-        elif op(0, f) = `+` then
-            return expand(map2(procname, rt, f));
-        elif op(0, f) = `*` then
-            if type(op(1,f), 'rational') then
-                return op(1,f)*procname(rt, f/op(1,f));
-            end if;
-            term[1] := op(1, f);
-            term[2] := mul(op(i, f), i = 2 .. nops(f));
-            return expand(procname(rt, term[1])*term[2]
-                          +ref_rt(rt, term[1])*procname(rt, term[2]));
-        elif op(0, f) = `^` then
-            term[1] := op(1, f);
-            return expand(procname(rt, term[1])*add(term[1]^(i-1)*act([rt], term[1])^(op(2,f)-i),i=1..op(2,f)));
-        end if;
-        print("error in BGGT_X:",f);
-    end if;
-end proc;
+BGGT_X := proc(rt::integer,f::polynom,LR::symbol:='R')
+    return GKM2X(BGG_GKM(rt,X2GKM(f),LR));
+end proc:
 
 # BGG operator for weyl words
 BGGweylT := proc(weyl::list, f::{list(polynom),polynom}, LR::symbol := 'R')
@@ -150,8 +126,7 @@ BGGweylT := proc(weyl::list, f::{list(polynom),polynom}, LR::symbol := 'R')
     elif type(f, polynom) then
 	   func := cat('BGGT_',optype);
     else
-        print("error in BGGWeylT:",f);
-        return -infinity;
+        error "unsupported input to the divided difference";
     end if;
 	for i from nops(weyl) to 1 by -1 do
 		temp := func(weyl[i], temp, LR);
@@ -182,8 +157,7 @@ act := proc(weyl::list, f::ratpoly, LR::symbol := 'R') local ff,t,rt; global R,o
             return eval(ff,[seq(t=ref_weyl(rt,op(1,t),'L'), t=indetsX(ff))]);
         end if;
     end if;
-    print("error in act:",weyl,f);
-    return -infinity;
+    error "unsupported Weyl action";
 end proc;
 
 # enumerate X in a polynomial
@@ -200,6 +174,7 @@ end proc:
 # Weyl group action on X
 ref_weyl := proc(rt::integer,weyl::list, LR::symbol := 'R') local b,j,v,u,w,temp; global B;
     if LR = 'R' then
+        if Levi<>{} then error "right action on Schubert classes requires G/B" end if;
         w := weyl.[rt];
         if nops(w) > nops(weyl) then
             return X[weyl];
@@ -219,33 +194,45 @@ ref_weyl := proc(rt::integer,weyl::list, LR::symbol := 'R') local b,j,v,u,w,temp
         if nops(w) > nops(weyl) then
             return X[weyl]
         else
-            return -B[rt]*X[w]+X[weyl];
+            return -`if`(optype='a',a[rt],B[rt])*X[w]+X[weyl];
         end if;
     end if;
-    print("error in ref_weyl:",rt,weyl);
-    return -infinity;
+    error "expected side L or R";
 end proc:
 
 # evaluate poly at "w" by putting x[i]=w^{-1}e[i]
-ev := proc(weyl::list, f::polynom) local ff; global R,optype;
+ev := proc(weyl::list, f::ratpoly) local ff; global R,optype;
       ff := eval(act(weyl,f), [seq(x[i] = e(i), i = 1 .. dimr(R))]);
       return eval(ff, [seq(z[i] = a[i], i = 1 .. rank(R))]);
 end proc:
 
 # orbit sum
 orbit_sum := proc(f::polynom) global reduw,R;
-  return expand(add(ev(weyl,f), weyl=reduw)/size(R));
+  check_descent(f);
+  return expand(add(ev(weyl,f), weyl=reduw)/nops(reduw));
 end proc:
 
 # push-forward in cohomology
-push := proc(f::polynom) local d,weyl; global reduw,R,P;
-    d := mul(e2x(i), i = P);
-    return expand(ev([],(-1)^(nops(P))*simplify(add(act(weyl,f/d), weyl=reduw)))):
+push := proc(f::polynom) local d,weyl,b; global reduw,R,Levi,optype;
+    check_descent(f);
+    if optype='a' then
+        d := mul(-a2z(e2a(b)), b=relative_roots(R,Levi));
+    else
+        d := mul(-e2x(b), b=relative_roots(R,Levi));
+    end if;
+    return normal(add(ev(weyl,f/d), weyl=reduw));
 end proc:
 
+# A Borel polynomial on G/P must be invariant under the Levi reflections.
+check_descent := proc(f) local j; global Levi;
+    for j in Levi do
+        if normal(act([j],f)-f)<>0 then error "expected a Levi-invariant representative" end if;
+    end do;
+end proc:
 
 # convert double polynomials to Schubert basis
 P2X := proc(f::polynom) local weyl, temp, i; global R, redu;
+    check_descent(f);
     temp := ev([],f);
     for i to min(degree(f),nops(redu)) do
       temp := temp+add(
@@ -256,17 +243,21 @@ end proc:
 
 # Convert GKM polynomials to Schubert basis using upper triangularity
 GKM2X := proc (f::list(polynom)) local i, j, it, lc, ff; global reduw;
+   if nops(f)<>nops(reduw) then error "expected one value per fixed point" end if;
    for it to nops(f) do
      if f[it] <> 0 then break; end if;
    end do;
    if nops(f) < it then return 0; end if;
    lc := normal(f[it]/GKM(reduw[it])[it]);
+   if not type(lc,polynom) then error "values do not satisfy GKM divisibility" end if;
    ff := normal(zip(`-`, f, zip(`*`, lc, GKM(reduw[it]))));
    return col(lc*X[reduw[it]]+procname(ff));
 end proc;
 
 # Convert GKM polynomials to Schubert basis using right BGG operators
 GKM2X2 := proc (f::list(polynom)) local i, deg, temp, weyl; global reduw;
+    if Levi<>{} then return GKM2X(f) end if;
+    if nops(f)<>nops(reduw) then error "expected one value per fixed point" end if;
     temp := f[1];
     deg := max(map(degree,f));
     for i to min(deg,nops(redu)) do
@@ -282,11 +273,12 @@ end proc:
 
 # Convert poly in "X" into GKM-poly
 X2GKM := proc (f::polynom) local i, weyl; global reduw;
-    return [seq(eval(f, [seq(X[weyl] = GKM(weyl)[i], weyl = reduw)]),i=1..nops(reduw))] ;
+    return [seq(ev(reduw[i],eval(f,[seq(X[weyl]=GKM(weyl)[i],weyl=reduw)])),i=1..nops(reduw))];
 end proc;
 
 # convert double poly into GKM-poly
 P2GKM := proc(f::polynom);
+    check_descent(f);
     return ([seq(simplify(ev(w, f)), w = reduw)])
 end proc:
 
@@ -313,23 +305,25 @@ GKM_internal := proc(weyl::list, longweyl::list) local i,j,k,u,L,K,M; global R,B
 end proc:
 
 # initialize for Lie type
-setupT := proc (lie_type, roots::set :={}, upto::integer := 0) local i;
-     global R, B, P, S, ST, redu, udim, reduw, optype, optypeK, w0;
+setupT := proc (lie_type, roots::set :={}, $) local i;
+     global R, B, P, S, ST, redu, udim, reduw, optype, optypeK, w0, Levi, SK, SKD;
   forget(GKM);
   forget(BGG_GKM);
   forget(refK); forget(strong_bruhat);
-  unassign('S','ST');
+  unassign('S','ST','SK','SKD');
 
   R := lie_type;
   B := base(R);
   P := pos_roots(R);
     optype := 'e';
-    if R = cat('A',rank(R)) then
+    if R = cat('A',rank(R)) and rank(R)>1 then
         optypeK := 'x'
     else
         optypeK := 'u'
     end if;
-  udim := `if`(upto>0,upto,nops(P));
+  if R=E8 and roots={} then error "setupT enumerates all fixed points; E8/B has 696729600" end if;
+  Levi := roots;
+  udim := nops(relative_roots(R,roots));
   redu := PReducedWd(R, roots, udim);
   reduw := [[],seq(op(i),i=redu)];
   w0 := longest_elt(R);
@@ -337,134 +331,51 @@ setupT := proc (lie_type, roots::set :={}, upto::integer := 0) local i;
 end proc;
 
 # TopSchubert poly
-top := proc () local k, j, i, temp; global R,P;
-   temp := 1;
-   if optype='e' then
-	if R = G2 then
-	    return (-3*e2x(w[1])^6+2*e2x(w[1])^5*e2x(w[2]))/6;
-    elif R = cat('A',rank(R)) then
-	     return mul(x[i]^(rank(R)-i+1), i = 1 .. rank(R));
-	elif R = cat('B',rank(R)) then
-    	return mul(x[i]^(rank(R)-i), i = 1 .. rank(R))*mul(c(i,`x`)/2, i = 1 .. rank(R));
-    elif lie_type = cat('C',rank(R)) then
-		 return mul(x[i]^(2*rank(R)-2*i+1), i = 1 .. rank(R));
-    elif R = E7 then
-		temp := mul(x[i]-c(1,`x`), i = 1 .. 7);
-		for i to 6 do temp := temp*mul(x[i]-x[j], j = i+1 .. 7) end do;
-	    for i to 5 do
-		 for j from i+1 to 6 do
-			temp := temp*mul(x[i]+x[j]+x[k]-c(1,`x`), k = j+1 .. 7);
-	     end do;
-		end do;
-		return temp;
-    elif R = E8 then
-		temp := mul(t[i], i = 1 .. 8);
-		for i to 7 do temp := temp*mul(t[i]-t[j], j = i+1 .. 8) end do;
-		for i to 7 do temp := temp*mul(t[i]+t[j]-t[0], j = i+1 .. 8) end do;
-		for i to 6 do
-			for j from i+1 to 7 do
-				temp := temp*mul(t[i]+t[j]+t[k]-t[0], k = j+1 .. 8)
-			end do;
-		end do;
-		return temp;
-    else
-		return mul(e2x(i), i = P)/mul(i, i=degrees(R));
+full_top := proc () local i; global R,P,optype;
+    if optype='e' then
+        if R=cat('A',rank(R)) and rank(R)>1 then
+            return mul(x[i]^(rank(R)-i+1),i=1..rank(R));
+        elif R=cat('C',rank(R)) then
+            return (-1)^rank(R)*mul(x[i]^(2*i-1),i=1..rank(R));
+        end if;
+        return mul(-e2x(i),i=P)/size(R);
     end if;
-   else
-	if R = G2 then
-   		return z[1]^5*z[2]/2;
-	else
-		return mul(a2z(-e2a(i)), i = P)/mul(i, i=degrees(R));
-    end if;
-   end if;
-end proc;
-
-# Top double poly
-topT := proc() global R,optype,S,w0;  local u, i, j, k, D, temp;
-  if optype='e' then
-     if R = cat('A',rank(R)) then
-	     return mul(mul(x[i]-e(j), j = 1 .. rank(R)-i+1), i = 1 .. rank(R)+1);
-	 elif R = cat('B',rank(R)) then
-	    #  D:=Matrix(rank(R));
-		#  for i from 1 to rank(R) do
-		#     for j from 1 to rank(R) do
-		#          k:=rank(R)+1+j-2*i;
-		# 		 if k<=rank(R) and k>=0 then
-		# 		   D[i,j]:=(c(k,`x`)+eval(c(k,`t`),[seq(t[h]=e(h),h=1..rank(R))]))/2;
-		# 		 end if;
-		# 	end do;
-		# end do;
-		# return act(longest_elt(R),mul(mul(x[i]-e(j), j = 1 .. i-1), i = 2 .. rank(R))
-		#   *LinearAlgebra[Determinant](D));
-   return  mul(mul(x[i]-e(j), j = 1 .. i), i = 1 .. rank(R))
-                  *mul(mul(x[i]+e(j), j = 1 .. i-1), i = 1 .. rank(R))/(-2)^rank(R);
-
-	 elif R = cat('C',rank(R)) then
-	    #  D:=Matrix(rank(R));
-		#  for i from 1 to rank(R) do
-		#     for j from 1 to rank(R) do
-		#          k:=rank(R)+1+j-2*i;
-		# 		 if k<=rank(R) and k>=0 then
-		# 		   D[i,j]:=(c(k,`x`)+eval(c(k,`t`),[seq(t[h]=e(h),h=1..rank(R))]));
-		# 		 end if;
-		# 	end do;
-		# end do;
-		# return act(longest_elt(R),mul(mul(x[i]-e(j), j = 1 .. i-1), i = 2 .. rank(R))
-		#   *LinearAlgebra[Determinant](D));
-        return   mul(mul(x[i]-e(j), j = 1 .. i), i = 1 .. rank(R))
-                  *mul(mul(x[i]+e(j), j = 1 .. i-1), i = 1 .. rank(R));
-	 elif R = cat('D',rank(R)) then
-	     D:=Matrix(rank(R));
-		 for i from 1 to rank(R) do
-		    for j from 1 to rank(R) do
-		         k:=rank(R)+j-2*i;
-				 if k<=rank(R) and k>=0 then
-				     D[i,j]:=(c(k,`x`)+eval(c(k,`t`),[seq(t[h]=e(h),h=1..rank(R))]))/2;
-				 end if;
-			end do;
-		end do;
-		return act(w0,mul(mul(x[i]-e(j), j = 1 .. i-1), i = 2 .. rank(R))
-                   *LinearAlgebra[Determinant](D));
-     elif R = G2 then
-         return ((x[1]-x[2]+e2-e1)/2)*(x[2]-x[1]-e2+e3)*(x[2]-x[1]-e1+e3)
-         *(x[1]-x[2]-e2+e3)*(x[1]-x[2]-e1+e3)*(-x[1]+2*x[2]-x[3]+e2-2*e1+e3);
-#	     return -(x[3]-(2/3)*e3+(1/3)*e1-(2/3)*e2)*((3/2)*x[1]-(3/2)*e1)*(3*x[1]-3*e2)
-#         *(3*x[1]-3*e3)*(x[2]-(2/3)*e1-(2/3)*e2+(1/3)*e3)*(x[2]-(2/3)*e3+(1/3)*e1-(2/3)*e2);
-	 elif type(name_of(R),'indexed') then       # type I2
-	      D:=[]; temp:=x[2]-e2;
-	      for i from 1 to trunc(op(1,name_of(R))/2-1) do
-		     D:=[1,2,op(D)];
-		     temp:=temp*(x[2]-act(D,e2,'L'));
-		  end do;
-		  D:=[];
-		  for i from 1 to trunc((op(1,name_of(R))-1)/2) do
-		     D:=[2,1,op(D)];
-		     temp:=temp*(x[2]-act(D,e2,'L'));
-		  end do;
-	      return temp*(x[1]+act(w0,e1,'L'));
-	 else
-	    return double(w0);
-	 end if;
-  elif optype='a' then
-     if R = G2 then
-         return ((-z[1]+a[1])/2)*(z[1]+a[1]+a[2])*(z[1]+2*a[1]+a[2])
-         *(-z[1]+a[1]+a[2])*(-z[1]+2*a[1]+a[2])*(-z[2]+3*a[1]+a[2]);
-     elif R = cat('A',rank(R)) then
-        for i from 1 to rank(R)+1 do
-	       u[i] := e2a(-add(e(j), j = 1 .. rank(R)+1)/(rank(R)+1) + e(i));
-	    end do;
-        return mul(mul(eval(u[i],[seq(a[k]=z[k],k=1..rank(R))])-u[j], j = 1 .. rank(R)-i+1),
-	        i = 1 .. rank(R)+1);
-     else
-	    return double(w0);
-	 end if;
-  end if:
+    return mul(-a2z(e2a(i)),i=P)/size(R);
 end proc:
 
+top := proc() global R,Levi,optype,reduw; local i;
+    if Levi={} then return full_top() end if;
+    if optype='a' then return mul(-a2z(e2a(i)),i=relative_roots(R,Levi))/nops(reduw) end if;
+    return mul(-e2x(i),i=relative_roots(R,Levi))/nops(reduw);
+end proc:
+
+# Full-flag point representative in equivariant cohomology.
+full_topT := proc() global R,optype,w0; local i,j,T;
+    if R=A1 then
+        if optype='a' then return (a[1]-z[1])/2 end if;
+        return (e1-x[1])/2;
+    elif optype='e' then
+        if R=cat('A',rank(R)) then
+            return mul(mul(x[i]-e(j),j=1..rank(R)-i+1),i=1..rank(R));
+        elif R=cat('B',rank(R)) or R=cat('C',rank(R)) then
+            T := (-1)^rank(R)*mul(mul(x[i]-e(j),j=1..i),i=1..rank(R))
+                 *mul(mul(x[i]+e(j),j=1..i-1),i=1..rank(R));
+            if R=cat('B',rank(R)) then return T/2^rank(R) end if;
+            return T;
+        end if;
+    end if;
+    return double(w0);
+end proc:
+
+topT := proc() global R,w0,Levi; local top_word;
+    top_word := minrep(w0,Levi);
+    if top_word=[] then return 1 end if;
+    return BGGweylT(inv(top_word).w0,full_topT());
+end proc:
 
 # enumerate Schubert polynomials
 schubertpolys := proc () global S,reduw,w0; local w,f;
-  f:=top();
+  f:=full_top();
   for w in reduw do
 	 S[w] := simplify(BGGweylT(inv(w).w0,f));
   end do;
@@ -473,7 +384,7 @@ end proc:
 
 # enumerate Double Schubert polynomials
 schubertpolysT := proc () global optype,ST,reduw,w0; local w,f;
-  f:=topT();
+  f:=full_topT();
   for w in reduw do
 	 ST[w] := simplify(BGGweylT(inv(w).w0,f));
   end do;
@@ -482,14 +393,22 @@ end proc:
 
 # single to double formula
 # compute double Schubert poly "ST[weyl]" from single Schubert polys "S[]"
-double:=proc(weyl::list) global S; local temp,L;
-  if optype = 'e' then
-      return add((-1)^(nops(L))*mul(x2e(S[L[i]]),i=1..nops(L)-1)
-                 *(x2e(S[L[-1]])-S[L[-1]]),L=decomp(weyl));
-  else
-      return add((-1)^(nops(L))*mul(z2a(S[L[i]]),i=1..nops(L)-1)
-                 *(z2a(S[L[-1]])-S[L[-1]]),L=decomp(weyl));
-  end if;
+double := proc(weyl::list) global R,w0,optype; local parts,L,u,i,single_x,single_y,cvt,T;
+    if weyl=[] then return 1 end if;
+    parts := decomp(weyl);
+    T := full_top();
+    single_x := table(); single_y := table();
+    cvt := `if`(optype='e',x2e,z2a);
+    for L in parts do
+        for u in L do
+            if not assigned(single_x[u]) then
+                single_x[u] := BGGweylT(inv(u).w0,T);
+                single_y[u] := cvt(single_x[u]);
+            end if;
+        end do;
+    end do;
+    return add((-1)^nops(L)*mul(single_y[L[i]],i=1..nops(L)-1)
+               *(single_y[L[-1]]-single_x[L[-1]]), L=parts);
 end proc:
 
 # double to single
@@ -499,20 +418,23 @@ single:=proc(f::polynom) local ff; global R;
 end proc:
 
 # Cauchy formula for type A
-Cauchy:=proc() global reduw,w0 ;local weyl;
+Cauchy:=proc() global R,Levi,reduw,w0; local weyl;
+ if Levi<>{} or R<>cat('A',rank(R)) or optype<>'e' then error "Cauchy requires type A full flags in ambient coordinates" end if;
  return add((-1)^(nops(weyl))*x2e(S[weyl])*S[weyl.w0],weyl=reduw);
 end proc:
 
 # Chevalley formula computes "X[weyl]X[rt]"
-Chev := proc(weyl::list,rt::integer) local j,v,u,temp; global w,P;
+Chev := proc(weyl::list,rt::integer) local j,v,u,temp,lambda; global R, B, P, Levi;
+     if rt in Levi then error "expected a divisor node outside the Levi" end if;
+     lambda := weights(R)[rt];
 	 temp := 0;
      for v in P do
        	 vec2fc(reflect(seq(B[j], j = weyl),v,interior_pt(R)),R,'u');
-         if nops(u)=nops(weyl)+1 then
-		   temp := temp + iprod(2/iprod(v,v)*v,w[rt])*X[u];
+         if nops(u)=nops(weyl)+1 and minrep(u,Levi)=u then
+		   temp := temp + iprod(2/iprod(v,v)*v,lambda)*X[u];
          end if;
      end do;
-     return (w[rt]-reflect(seq(B[j], j = weyl),w[rt]))*X[weyl]+temp;
+     return (lambda-reflect(seq(B[j], j = weyl),lambda))*X[weyl]+temp;
 end proc:
 
 # collect terms in Schubert presentation

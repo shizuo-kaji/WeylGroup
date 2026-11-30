@@ -23,11 +23,12 @@ Conventions (standard ones; Sage/Bourbaki roots):
 """
 
 from collections import defaultdict
+from operator import index as integer_index, methodcaller
 
-from sage.all import QQ, ZZ, SageObject, Algebras, matrix, prod, factorial, vector
+from sage.all import QQ, ZZ, SageObject, Algebras, binomial, identity_matrix, matrix, prod, vector
+from sage.misc.cachefunc import cached_method
 from sage.combinat.free_module import CombinatorialFreeModule
 from sage.structure.element import Element as _SageElement
-from sage.rings.polynomial.multi_polynomial import MPolynomial
 
 
 def _wstr(w):
@@ -71,7 +72,7 @@ class SchubertBasis(CombinatorialFreeModule):
         return o.to_schubert(x)
 
     def __getitem__(self, w):
-        return self(tuple(w) if not isinstance(w, int) else (w,))
+        return self._owner.schubert_class(w)
 
     class Element(CombinatorialFreeModule.Element):
         def to_schubert(self):
@@ -99,8 +100,11 @@ class SchubertBasis(CombinatorialFreeModule):
 
 
 class GKMSpace(CombinatorialFreeModule):
-    r"""The GKM presentation: functions on the fixed points `W^P`, pointwise product.
-    ``pt[v]`` denotes the indicator function of the fixed point `v`."""
+    r"""Ambient ring of fixed-point functions, with pointwise product.
+
+    The indicator ``pt[v]`` is supported at `v`. The GKM subalgebra consists
+    of the functions satisfying the edge congruences, tested by ``is_gkm``.
+    """
 
     def __init__(self, owner, base_ring):
         self._owner = owner
@@ -130,9 +134,17 @@ class GKMSpace(CombinatorialFreeModule):
             return x
         if isinstance(x, dict):
             W = o.W
-            return self._from_dict({W.words[W.element(k)]: self.base_ring()(c) for k, c in x.items()},
-                                   remove_zeros=True)
-        if isinstance(x, (list, tuple)) and len(x) == o.W.size and not all(isinstance(i, int) for i in x):
+            values = {}
+            for word, c in x.items():
+                point = W.words[W.element(word)]
+                c = self.base_ring()(c)
+                if point in values and values[point] != c:
+                    raise ValueError("conflicting values at the same fixed point")
+                values[point] = c
+            return self._from_dict(values, remove_zeros=True)
+        if isinstance(x, (list, tuple)):
+            if len(x) != o.W.size:
+                raise ValueError("expected one value per fixed point")
             return self._from_dict({w: self.base_ring()(c) for w, c in zip(o.W.words, x)},
                                    remove_zeros=True)
         return o.to_gkm(x)
@@ -213,6 +225,10 @@ class _CohomologyBase(SageObject):
 
     X = schubert_class
 
+    def borel_presentation(self, base_ring=QQ):
+        """Compute generators and defining relations over QQ, ZZ or GF(p)."""
+        return self.flag.borel_presentation(base_ring, equivariant=self.poly.equivariant)
+
     def gens(self):
         """Variables of the Borel ring."""
         return self.borel_ring.gens()
@@ -223,13 +239,13 @@ class _CohomologyBase(SageObject):
     # -- Borel side helpers ---------------------------------------------
     def divided_difference(self, i, f):
         r"""`\partial_i f=(f-s_if)/\alpha_i` on the ``x`` variables of a Borel polynomial."""
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         P = self.poly
         return P.to_user(P.ddx(p, P.to_internal(f)))
 
     def reflect_x(self, i, f):
         """`s_i` acting on the ``x`` variables of a Borel polynomial."""
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         P = self.poly
         return P.to_user(P.reflect_x(p, P.to_internal(f)))
 
@@ -238,7 +254,7 @@ class _CohomologyBase(SageObject):
         P = self.poly
         g = P.to_internal(f)
         for i in reversed(tuple(w)):
-            g = P.ddx(self.root_data.position[int(i)], g)
+            g = P.ddx(self.root_data.position[integer_index(i)], g)
         return P.to_user(g)
 
     def weight(self, lam, side='x'):
@@ -246,18 +262,21 @@ class _CohomologyBase(SageObject):
         linear polynomial on the ``x`` or ``y`` side."""
         lam = self._as_weight(lam)
         vec = self.poly.user.from_weight(lam)
-        if side == 'x':
-            return sum((c * g for c, g in zip(vec, self.poly.x)), self.borel_ring.zero())
-        return self.borel_ring(self.poly.lin_user(vec)) if self.poly.equivariant else None
+        return self._linear_form(vec, side)
 
     def root(self, c, side='x'):
         """A root given by root coordinates (or a node label for a simple root)."""
         if isinstance(c, int) or c in ZZ:
             c = [1 if p == self.root_data.position[int(c)] else 0 for p in range(self.root_data.rank)]
         vec = self.poly.user.from_root(c)
+        return self._linear_form(vec, side)
+
+    def _linear_form(self, vec, side):
         if side == 'x':
             return sum((a * g for a, g in zip(vec, self.poly.x)), self.borel_ring.zero())
-        return self.borel_ring(self.poly.lin_user(vec))
+        if side == 'y' and self.poly.equivariant:
+            return self.borel_ring(self.poly.lin_user(vec))
+        raise ValueError("expected side='x', or side='y' in equivariant cohomology")
 
     def _as_weight(self, lam):
         rd = self.root_data
@@ -292,10 +311,44 @@ class _CohomologyBase(SageObject):
         g = P.to_internal(f)
         return all(not P.ddx(self.root_data.position[j], g) for j in self.W.parabolic)
 
-    # -- single Schubert polynomials (computed on G/B) ---------------------
-    def _single_internal_GB(self):
-        """dict full-index -> internal single Schubert polynomial (G/B, cached on flag)."""
-        return self.flag._single_schubert_internal()
+    def _require_invariant(self, g):
+        for j in self.W.parabolic:
+            p = self.root_data.position[j]
+            if self.poly.reflect_x(p, g) != g:
+                raise ValueError("a Borel representative on G/P must be W_P-invariant in x")
+
+    def _borel_internal_to_dict(self, g):
+        P = self.poly
+        W = self.W
+        evaluate = P.at_identity if P.equivariant else methodcaller('constant_coefficient')
+        res = {}
+        c0 = evaluate(g)
+        if c0:
+            res[0] = c0
+        prev = {0: g}
+        for l in range(1, W.max_length + 1):
+            cur = {}
+            for k in W.level(l):
+                p, kp = W.parent[k]
+                h = prev.get(kp)
+                if h is None:
+                    continue
+                h = P.ddx(p, h)
+                if h:
+                    cur[k] = h
+                    c = evaluate(h)
+                    if c:
+                        res[k] = c
+            if not cur:
+                break
+            prev = cur
+        return res
+
+    def _borel_representative(self, f):
+        f = self.borel_ring(f)
+        if self.W.parabolic:
+            self._require_invariant(self.poly.to_internal(f))
+        return f
 
     def single_schubert_polynomial(self, w):
         """Single Schubert polynomial `S_w(x)` (ordinary Borel ring, user coordinates)."""
@@ -305,6 +358,8 @@ class _CohomologyBase(SageObject):
     def _product_on_basis(self, u, v):
         W = self.W
         ku, kv = W.index(u), W.index(v)
+        if ku == 0 or kv == 0:
+            return self.schubert_basis.monomial(v if ku == 0 else u)
         key = (ku, kv) if ku <= kv else (kv, ku)
         res = self._prod_cache.get(key)
         if res is None:
@@ -322,9 +377,9 @@ class _CohomologyBase(SageObject):
 
     def chevalley(self, i, w):
         r"""Chevalley formula: `X_{s_i}\cdot X_w` (``i`` a node label not in `P`)."""
-        if int(i) in self.W.parabolic:
+        if integer_index(i) in self.W.parabolic:
             raise ValueError("s_%s is not in W^P" % (i,))
-        vec = self.poly.user.from_weight(self._as_weight(int(i)))
+        vec = self.poly.user.from_weight(self._as_weight(i))
         res = self._multiply_by_vector(vec, self._idx(w))
         if self.poly.equivariant:
             res = res - self.poly.lin_user(vec) * self.schubert_class(w)
@@ -467,15 +522,6 @@ class EquivariantCohomology(_CohomologyBase):
         """GKM presentation of the Schubert class `X_w`."""
         return self.to_gkm(self.schubert_class(w))
 
-    def _gkm_dict_of_class(self, k, max_length=None):
-        W = self.W
-        out = {}
-        for v in W.bruhat_upper_set(k, max_length):
-            x = self._xi_entry(k, v)
-            if x:
-                out[v] = x
-        return out
-
     def euler_class(self, v):
         r"""Equivariant Euler class of the tangent space at the fixed point `v`:
         `\prod_{\beta\in\Phi^+\setminus\Phi_P^+} v(\beta)`."""
@@ -528,18 +574,18 @@ class EquivariantCohomology(_CohomologyBase):
     def to_borel(self, x):
         k = self._kind(x)
         if k == 'borel':
-            return self.borel_ring(x)
+            return self._borel_representative(x)
         if k == 'gkm':
             x = self.gkm_to_schubert(x)
         return self.schubert_to_borel(x)
 
     # Schubert <-> GKM ---------------------------------------------------
-    def schubert_to_gkm(self, c, max_length=None):
+    def schubert_to_gkm(self, c):
         d = self._schubert_to_dict(c)
         f = {}
         W = self.W
         for w, a in d.items():
-            for v in W.bruhat_upper_set(w, max_length):
+            for v in W.bruhat_upper_set(w):
                 x = self._xi_entry(w, v)
                 if x:
                     f[v] = f.get(v, 0) + a * x
@@ -553,9 +599,9 @@ class EquivariantCohomology(_CohomologyBase):
         W = self.W
         return {W.index(w): a for w, a in g.monomial_coefficients().items()}
 
-    def gkm_to_schubert(self, g, max_length=None):
+    def gkm_to_schubert(self, g):
         """GKM -> Schubert by upper triangularity (raises if ``g`` is not a GKM class)."""
-        return self._schubert_from_dict(self._gkm_dict_to_schubert(self._gkm_to_dict(g), max_length))
+        return self._schubert_from_dict(self._gkm_dict_to_schubert(self._gkm_to_dict(g)))
 
     def _gkm_dict_to_schubert(self, r, max_length=None):
         W = self.W
@@ -589,6 +635,9 @@ class EquivariantCohomology(_CohomologyBase):
         f = self.borel_ring(f)
         W = self.W
         g = None
+        if W.parabolic:
+            g = P.to_internal(f)
+            self._require_invariant(g)
         out = {}
         for k in range(W.size):
             if P.signed_permutation(W, k) is not None:
@@ -603,41 +652,14 @@ class EquivariantCohomology(_CohomologyBase):
 
     def localize(self, f, v):
         """Restriction of a Borel polynomial to the fixed point ``v``."""
-        return self.poly.localize_user(self.borel_ring(f), self.W, self._idx(v))
+        return self.poly.localize_user(self._borel_representative(f), self.W, self._idx(v))
 
-    def borel_to_schubert(self, f, check=False):
+    def borel_to_schubert(self, f):
         r"""Borel -> Schubert: `f=\sum_w (\partial_w f)|_{x=y} X_w`."""
         P = self.poly
         g = P.to_internal(f)
-        if check and not all(not P.ddx(self.root_data.position[j], g) for j in self.W.parabolic):
-            raise ValueError("the polynomial is not W_P-invariant")
+        self._require_invariant(g)
         return self._schubert_from_dict(self._borel_internal_to_dict(g))
-
-    def _borel_internal_to_dict(self, g):
-        P = self.poly
-        W = self.W
-        res = {}
-        c0 = P.at_identity(g)
-        if c0:
-            res[0] = c0
-        prev = {0: g}
-        for l in range(1, W.max_length + 1):
-            cur = {}
-            for k in W.level(l):
-                p, kp = W.parent[k]
-                h = prev.get(kp)
-                if h is None:
-                    continue
-                h = P.ddx(p, h)
-                if h:
-                    cur[k] = h
-                    c = P.at_identity(h)
-                    if c:
-                        res[k] = c
-            if not cur:
-                break
-            prev = cur
-        return res
 
     # Schubert -> Borel ---------------------------------------------------------
     def double_schubert_polynomial(self, w):
@@ -649,12 +671,7 @@ class EquivariantCohomology(_CohomologyBase):
         return {self.W.words[k]: self.poly.to_user(self._double_internal(k)) for k in range(self.W.size)}
 
     def _double_internal(self, k):
-        D = self.flag._double_schubert_internal()
-        W = self.W
-        if not W.parabolic:
-            return D[k]
-        full = self.flag.full_flag().weyl
-        return D[full.index(W.words[k])]
+        return self.flag._schubert_internal(k, True)
 
     def schubert_to_borel(self, c):
         R = self.poly.Ri
@@ -771,7 +788,7 @@ class EquivariantCohomology(_CohomologyBase):
         if self.W.parabolic:
             raise ValueError("right operators are only defined on G/B")
         W = self.W
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         kind = self._kind(x)
         if kind == 'borel':
             return self.divided_difference(i, x)
@@ -802,11 +819,11 @@ class EquivariantCohomology(_CohomologyBase):
         `\delta_i(cX_w)=\delta_i(c)X_w+s_i(c)X_{s_iw}` (the last term if `s_iw<w`)."""
         W = self.W
         P = self.poly
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         a = P.lin_root(tuple(1 if q == p else 0 for q in range(self.root_data.rank)))
         kind = self._kind(x)
         if kind == 'borel':
-            f = self.borel_ring(x)
+            f = self._borel_representative(x)
             m = P.m
             imgs = list(P.x) + [self.borel_ring(t) for t in P._yrefl[p]]
             g = f(*imgs) - f
@@ -837,10 +854,10 @@ class EquivariantCohomology(_CohomologyBase):
         r"""Left action of `s_i` (`T`-equivariant twisted action of `W` on `G/P`)."""
         W = self.W
         P = self.poly
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         kind = self._kind(x)
         if kind == 'borel':
-            f = self.borel_ring(x)
+            f = self._borel_representative(x)
             imgs = list(P.x) + [self.borel_ring(t) for t in P._yrefl[p]]
             return f(*imgs)
         if kind == 'gkm':
@@ -863,11 +880,11 @@ class EquivariantCohomology(_CohomologyBase):
             return self.reflect_x(i, x)
         if kind == 'gkm':
             W = self.W
-            p = self.root_data.position[int(i)]
+            p = self.root_data.position[integer_index(i)]
             f = self._gkm_to_dict(x)
             return self._gkm_from_dict({v: f[W.right_multiply(v, p)] for v in range(W.size)
                                         if W.right_multiply(v, p) in f})
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         alpha = tuple(1 if q == p else 0 for q in range(self.root_data.rank))
         dx = self.right_divided_difference(i, x)
         res = x
@@ -886,18 +903,17 @@ class EquivariantCohomology(_CohomologyBase):
             return x.coefficient(self.W.words[top])
         if kind == 'borel':
             g = self.poly.to_internal(x)
+            self._require_invariant(g)
             for i in reversed(self.W.words[top]):
                 g = self.poly.ddx(self.root_data.position[i], g)
             return self.poly.at_identity(g)
+        if not self.is_gkm(x):
+            raise ValueError("the fixed-point values violate a GKM edge congruence")
         f = self._gkm_to_dict(x)
         F = self.base_ring.fraction_field()
         tot = F.zero()
         for v, a in f.items():
             tot += F(a) / F(self._euler_k(v))
-        if tot.denominator() != 1:
-            tot = tot.numerator() / tot.denominator()
-            if tot not in self.base_ring:
-                raise ValueError("not a GKM class (integral is not a polynomial)")
         return self.base_ring(tot)
 
     push_forward = integral
@@ -906,10 +922,9 @@ class EquivariantCohomology(_CohomologyBase):
         """Check the GKM condition along all `T`-curves."""
         W = self.W
         f = self._gkm_to_dict(self.to_gkm(g))
-        for v in range(W.size):
-            fv = f.get(v, self._zero)
+        for v, fv in f.items():
             for u, b in W.gkm_neighbours(v):
-                if u < v:
+                if u < v and u in f:
                     continue
                 d = fv - f.get(u, self._zero)
                 if d and d.quo_rem(self.poly.lin_root(b.root))[1]:
@@ -942,6 +957,10 @@ class EquivariantCohomology(_CohomologyBase):
 
     def clear_cache(self):
         self._xi.clear()
+        self._rdesc.clear()
+        self._euler.clear()
+        if hasattr(self, '_numcols'):
+            self._numcols.clear()
         self._prod_cache.clear()
 
 
@@ -959,8 +978,9 @@ class Cohomology(_CohomologyBase):
         sage: x1, x2, x3 = H.gens()
         sage: H.to_schubert(x1*x2 + x1^2)
         X[1,2] + X[2,1]
-        sage: H.schubert_polynomials()
-        {(): 1, (1,): x1, (2,): x1 + x2, (2, 1): x1^2, (1, 2): x1*x2, (1, 2, 1): x1^2*x2}
+        sage: H.schubert_polynomials() == {(): 1, (1,): x1, (2,): x1 + x2,
+        ....:     (2, 1): x1^2, (1, 2): x1*x2, (1, 2, 1): x1^2*x2}
+        True
         sage: H.X(1) * H.X(2)
         X[1,2] + X[2,1]
     """
@@ -990,7 +1010,7 @@ class Cohomology(_CohomologyBase):
 
     def to_borel(self, x):
         if self._kind(x) == 'borel':
-            return self.borel_ring(x)
+            return self._borel_representative(x)
         return self.schubert_to_borel(x)
 
     def to_gkm(self, x):
@@ -998,43 +1018,17 @@ class Cohomology(_CohomologyBase):
 
     def _coerce_borel(self, f):
         R = self.borel_ring
-        try:
-            return R(f)
-        except (TypeError, ValueError):
-            pass
-        # an equivariant polynomial: set y = 0
-        P = f.parent()
-        names = P.variable_names()
-        imgs = [R.gen(R.variable_names().index(n)) if n in R.variable_names() else 0 for n in names]
-        return R(f(*imgs))
+        HT = self.flag._cache.get('HT')
+        if HT is not None and isinstance(f, _SageElement) and f.parent() is HT.borel_ring:
+            return R(f(*(list(R.gens()) + [R.zero()] * R.ngens())))
+        return R(f)
 
     def borel_to_schubert(self, f):
         r"""Characteristic map: `f\mapsto\sum_{w}\partial_w(f)|_{x=0}X_w` (Maple ``Char``)."""
         P = self.poly
         g = P.to_internal(self._coerce_borel(f))
-        W = self.W
-        res = {}
-        c0 = g.constant_coefficient()
-        if c0:
-            res[0] = c0
-        prev = {0: g}
-        for l in range(1, W.max_length + 1):
-            cur = {}
-            for k in W.level(l):
-                p, kp = W.parent[k]
-                h = prev.get(kp)
-                if h is None:
-                    continue
-                h = P.ddx(p, h)
-                if h:
-                    cur[k] = h
-                    c = h.constant_coefficient()
-                    if c:
-                        res[k] = c
-            if not cur:
-                break
-            prev = cur
-        return self._schubert_from_dict(res)
+        self._require_invariant(g)
+        return self._schubert_from_dict(self._borel_internal_to_dict(g))
 
     expand = borel_to_schubert
 
@@ -1047,11 +1041,70 @@ class Cohomology(_CohomologyBase):
         return {self.W.words[k]: self.poly.to_user(self._single_internal(k)) for k in range(self.W.size)}
 
     def _single_internal(self, k):
-        D = self.flag._single_schubert_internal()
-        W = self.W
-        if not W.parabolic:
-            return D[k]
-        return D[self.flag.full_flag().weyl.index(W.words[k])]
+        return self.flag._schubert_internal(k, False)
+
+    @cached_method
+    def _parabolic_transversal(self, q):
+        """A tree of shortest representatives for W_{0..q} / W_{0..q-1}."""
+        rd = self.root_data
+        orbit = [tuple(int(i == q) for i in range(rd.rank))]
+        seen = set(orbit)
+        children = []
+        for weight in orbit:
+            edges = []
+            for p in range(q + 1):
+                if weight[p] <= 0:
+                    continue
+                new = rd.reflect_weight(p, weight)
+                if new not in seen:
+                    edges.append((p, len(orbit)))
+                    seen.add(new)
+                    orbit.append(new)
+            children.append(edges)
+        return children
+
+    def _averaged_schubert(self, word):
+        """Ordinary BGG representative with Weyl average zero in positive degree."""
+        group = self.root_data._root_system.root_lattice().weyl_group()
+        return self._averaged_element(group.from_reduced_word(word))
+
+    @cached_method
+    def _averaged_element(self, w):
+        r"""Recover a homogeneous Schubert representative from its simple differences.
+
+        For an unknown representative F, the BGG recursion prescribes all
+        D_i = F - s_i F. Its invariant summand is free, so choose mean_W F = 0.
+        For nested standard parabolics K < L and representatives r of L/K,
+        F - mean_L F is the average of (F - r F) + r (F - mean_K F).
+        The summand at s_i r is D_i plus s_i applied to the summand at r.
+        Thus only the right weak interval below w and parabolic transversals
+        are needed. The largest transversal in Bourbaki type E8 has size 240.
+        """
+        P = self.poly
+        descents = w.descents(side='right')
+        if not descents:
+            return P.Ri.one()
+        rd = self.root_data
+        zero = P.Ri.zero()
+        differences = [zero] * rd.rank
+        for i in descents:
+            p = rd.position[i]
+            differences[p] = P.alpha_u[p] * self._averaged_element(w.apply_simple_reflection_right(i))
+
+        mean_difference = zero
+        for q in range(rd.rank):
+            if not mean_difference and not any(differences[:q + 1]):
+                continue
+            tree = self._parabolic_transversal(q)
+            stack = [(0, mean_difference)]
+            total = zero
+            while stack:
+                vertex, value = stack.pop()
+                total += value
+                for p, child in tree[vertex]:
+                    stack.append((child, differences[p] + P.reflect_x(p, value)))
+            mean_difference = total / len(tree)
+        return mean_difference
 
     def top_class(self):
         """Borel representative of the point class (the top Schubert polynomial)."""
@@ -1080,6 +1133,8 @@ class Cohomology(_CohomologyBase):
         method = method or self.flag.product_method
         W = self.W
         L = W.lengths[ku] + W.lengths[kv]
+        if L > W.max_length:
+            return {}
         if method == 'borel':
             g = self._single_internal(ku) * self._single_internal(kv)
             out = {}
@@ -1100,9 +1155,68 @@ class Cohomology(_CohomologyBase):
         return out
 
     def integral(self, x):
-        """Degree of the top-dimensional part."""
-        c = self.to_schubert(x)
-        return c.coefficient(self.W.words[self.W.longest])
+        r"""Integrate the part of polynomial degree `\dim_{\mathbb C}(G/P)`."""
+        W = self.W
+        if self._kind(x) == 'schubert':
+            return x.coefficient(W.words[W.longest])
+        HT = self.flag._cache.get('HT')
+        if HT is not None and isinstance(x, _SageElement) and x.parent() in (HT.schubert_basis, HT.gkm_space):
+            return HT.integral(x).constant_coefficient()
+        P = self.poly
+        g = P.to_internal(self._coerce_borel(x))
+        self._require_invariant(g)
+        degree = self.dimension()
+        if degree == 0:
+            return g.constant_coefficient()
+        terms = {e: c for e, c in g.dict().items() if sum(e) == degree}
+        if not terms:
+            return QQ.zero()
+        g = P.Ri(terms)
+        # For dense inputs on a small full flag, a single divided-difference
+        # path costs less than evaluating the polynomial at every fixed point.
+        possible_terms = binomial(degree + P.m - 1, P.m - 1)
+        if W.size * len(terms) > degree * possible_terms:
+            for i in reversed(W.words[W.longest]):
+                g = P.ddx(self.root_data.position[i], g)
+            return g.constant_coefficient()
+        return self._regular_point_integral(g)
+
+    def _regular_point_integral(self, g):
+        r"""Exact localization of a top-degree polynomial at `\alpha_i(z)=1`."""
+        W, P, rd = self.W, self.poly, self.root_data
+        # At w, evaluate g at w^{-1} z. In the internal basis s_i changes
+        # just omega_i. The simple-root values remain integers throughout.
+        z = matrix(QQ, P.alpha_int).solve_right(vector(QQ, [1] * rd.rank))
+        neighbours = [[(j, c) for j, c in enumerate(row) if c] for row in rd.cartan]
+        levi_nodes = set(W.parabolic)
+        levi, relative = [], []
+        for b in rd.positive_roots:
+            support = [(p, c) for p, c in enumerate(b.root) if c]
+            roots = levi if all(rd.index_set[p] in levi_nodes for p, c in support) else relative
+            roots.append(support)
+        # The product over all positive roots transforms by sign(w). Use
+        # whichever of the Levi/relative products requires fewer evaluations.
+        use_levi = len(levi) < len(relative)
+        roots = levi if use_levi else relative
+        discriminant = prod(b.height for b in rd.positive_roots)
+        total = QQ.zero()
+        for word in W.words:
+            values, heights = list(z), [1] * rd.rank
+            for i in word:
+                p = rd.position[i]
+                a = heights[p]
+                values[p] -= a
+                for j, c in neighbours[p]:
+                    heights[j] -= c * a
+            numerator = g(*values)
+            if not numerator:
+                continue
+            factor = prod(sum(c * heights[p] for p, c in root) for root in roots)
+            if use_levi:
+                total += (-1)**len(word) * numerator * factor
+            else:
+                total += numerator / factor
+        return total / discriminant if use_levi else total
 
     def poincare_pairing(self, u, v):
         r"""`\int_{G/P} X_uX_v`."""
@@ -1115,7 +1229,7 @@ class Cohomology(_CohomologyBase):
         if self._kind(x) == 'borel':
             return self.reflect_x(i, x)
         W = self.W
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         alpha = tuple(1 if q == p else 0 for q in range(self.root_data.rank))
         res = x
         for w, a in x.monomial_coefficients().items():
@@ -1130,7 +1244,7 @@ class Cohomology(_CohomologyBase):
         if self._kind(x) == 'borel':
             return self.divided_difference(i, x)
         W = self.W
-        p = self.root_data.position[int(i)]
+        p = self.root_data.position[integer_index(i)]
         d = {}
         for w, a in x.monomial_coefficients().items():
             k = W.index(w)
@@ -1147,46 +1261,55 @@ class Cohomology(_CohomologyBase):
 
         - ``generators`` -- list of homogeneous Borel polynomials, or a dict
           ``name -> polynomial``
-        - ``degree`` -- the cohomological degree (= length)
+        - ``degree`` -- polynomial degree (half the topological degree)
 
-        OUTPUT: list of pairs ``(schubert_element, polynomial_in_generators)`` obtained from
-        the Hermite normal form of the matrix ``[ Char(m) | Id ]`` over the monomials ``m``.
-        Rows with a nonzero Schubert part express (integral combinations of) Schubert classes
-        by polynomials in the generators; rows with zero Schubert part are relations.
+        OUTPUT: a Hermite basis of all integral pairs
+        ``(schubert_element, polynomial_in_generators)`` whose sides represent
+        the same class. Zero Schubert parts give relations among the monomials.
         """
         from sage.all import PolynomialRing, WeightedIntegerVectors
+        degree = integer_index(degree)
+        if degree < 0:
+            raise ValueError("degree must be nonnegative")
         if isinstance(generators, dict):
-            names = list(generators)
-            gens = [generators[n] for n in names]
-        else:
-            gens = list(generators)
-            if names is None:
-                names = ['g%d' % (i + 1) for i in range(len(gens))]
-        gens = [self._coerce_borel(g) for g in gens]
-        degs = [g.degree() for g in gens]
-        G = PolynomialRing(QQ, len(names), names)
-        W = self.W
-        cols = W.level(degree)
-        monos = []
-        for e in WeightedIntegerVectors(degree, degs):
-            monos.append(tuple(e))
-        monos.sort(reverse=True)
+            if names is not None:
+                raise ValueError("generator names are already given by the dictionary")
+            names, generators = list(generators), generators.values()
+        gens = [self._coerce_borel(g) for g in generators]
+        if names is None:
+            names = ['g%d' % (i + 1) for i in range(len(gens))]
+        if len(names) != len(gens):
+            raise ValueError("expected one name per generator")
+        if any(not g.is_homogeneous() or g.degree() <= 0 for g in gens):
+            raise ValueError("generators must be homogeneous of positive degree")
+        if self.W.parabolic:
+            for g in gens:
+                self._require_invariant(self.poly.to_internal(g))
+        G = PolynomialRing(ZZ, len(gens), names)
+        cols = self.W.level(degree)
+        monos = sorted(map(tuple, WeightedIntegerVectors(degree, [g.degree() for g in gens])),
+                       reverse=True)
+        if not cols:
+            return [(self.schubert_basis.zero(), G.monomial(*e)) for e in monos]
+        if not monos:
+            return []
         rows = []
         for e in monos:
             f = prod((g ** a for g, a in zip(gens, e)), self.borel_ring.one())
             ch = self.borel_to_schubert(f)
-            row = [ch.coefficient(W.words[k]) for k in cols] + [1 if e2 == e else 0 for e2 in monos]
-            rows.append(row)
-        A = matrix(QQ, rows)
-        den = A.denominator()
-        if den == 1:
-            H = matrix(ZZ, A).hermite_form(include_zero_rows=False)
+            rows.append([ch.coefficient(self.W.words[k]) for k in cols])
+        A = matrix(QQ, len(monos), len(cols), rows)
+        if A.denominator() == 1:
+            basis = A.change_ring(ZZ).augment(identity_matrix(ZZ, len(monos)))
         else:
-            H = A.echelon_form()
+            # Integer pairs (s,m) satisfy -s + m A = 0. Clearing a common
+            # denominator before taking the integer kernel retains every pair.
+            equations = (-identity_matrix(QQ, len(cols))).stack(A)
+            equations = (A.denominator() * equations).change_ring(ZZ)
+            basis = equations.left_kernel().basis_matrix()
         out = []
-        for row in H.rows():
-            lhs = self._schubert_from_dict({k: row[j] for j, k in enumerate(cols) if row[j]})
-            rhs = sum((row[len(cols) + t] * G.monomial(*e) for t, e in enumerate(monos)), G.zero())
-            if lhs or rhs:
-                out.append((lhs, rhs))
+        for row in basis.hermite_form(include_zero_rows=False).rows():
+            lhs = self._schubert_from_dict(dict(zip(cols, row[:len(cols)])))
+            rhs = G(dict(zip(monos, row[len(cols):])))
+            out.append((lhs, rhs))
         return out

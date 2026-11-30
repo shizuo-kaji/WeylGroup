@@ -4,10 +4,9 @@ and ``E8gen.mpl``).
 
 The Maple code is written in Stembridge's convention, whose BGG operator is
 `-\partial_i`; equivalently its fundamental weights are `-\omega_i`.  We therefore
-substitute ``w[i] -> -omega_i``.  With this substitution every expansion computed by
-Maple (``Char_w``) is reproduced *verbatim* by
+substitute ``w[i] -> -omega_i``.  The resulting Borel polynomials can be expanded by
 :meth:`~bgg_sage.cohomology.Cohomology.to_schubert`; e.g. for `E_8/P_2` the class
-``x3 = G3 - t0^3`` expands to ``X[5,4,2]``.
+``x3 = G3 - t0^3`` expands to ``-X[5,4,2]``.
 
 Symbols: ``t0, t1, ...`` (the `t_i`), ``c1, c2, ...`` (elementary symmetric functions
 of `t_1,\dots,t_n`), ``G3, G4, ...`` (the generators `\gamma_i`), ``w1, w2, ...``
@@ -15,8 +14,9 @@ of `t_1,\dots,t_n`), ``G3, G4, ...`` (the generators `\gamma_i`), ``w1, w2, ...`
 """
 
 import re
+from functools import cache
 
-from sage.all import QQ, PolynomialRing
+from sage.all import Family, QQ, PolynomialRing
 
 from ._e8data import E8_ORDER, E8_FORMULAS, E8_AUX
 
@@ -52,12 +52,6 @@ _X = {
     ('E', 8): {int(k[2:-1]): E8_FORMULAS[k] for k in E8_ORDER if k.startswith('x[')},
 }
 
-_TOP = {
-    ('G', 2): '(-9*w[1]^6+6*w[1]^5*w[2])/12',
-    ('F', 4): '(-255887*gam[3]^4*gam[4]^3+178123*gam[4]^6)/173408256000',
-}
-
-
 def maple_to_sage(s):
     """Translate a Maple expression of ``E8gen.mpl``/``BGG.mpl`` into Sage syntax."""
     s = s.replace('gam[', 'G[')
@@ -73,7 +67,7 @@ class GeneratorSystem:
     Attributes
     ----------
     ring : the polynomial ring of symbols
-    values : dict symbol -> Borel polynomial
+    values : family of Borel polynomials indexed by symbol name, evaluated on demand
     relations : dict degree -> symbolic relation ``rho``
     schubert_generators : dict degree -> symbolic ``x`` (E8)
     """
@@ -86,49 +80,41 @@ class GeneratorSystem:
         self.flag = flag
         H = flag.cohomology()
         self.cohomology = H
-        r = flag.root_data.rank
-        gam_idx = sorted(_GAM.get(key, {}))
+        weights = {'w%d' % i: -H.weight(i) for i in flag.root_data.index_set}
+        ts = {'t%d' % i: e for i, e in _T[key].items()}
+        gs = {'G%d' % i: e for i, e in _GAM[key].items()}
+        aux = {}
+        if key == ('E', 8):
+            for equation in E8_AUX:
+                lhs, rhs = equation.split('=', 1)
+                name = maple_to_sage(lhs.strip())
+                if name != 't0':
+                    aux[name] = rhs
         nt = max(_T[key])
-        names = (['t%d' % i for i in range(nt + 1)] + ['c%d' % i for i in range(1, n + 1)]
-                 + ['G%d' % i for i in gam_idx] + ['w%d' % i for i in range(1, r + 1)]
-                 + ['u1', 'u6', 'u10', 'u15'])
-        self.ring = PolynomialRing(QQ, names)
-        Rg = self.ring
-        B = H.borel_ring
-        # w[i] (Maple) = -omega_i
-        val = {'w%d' % i: -H.weight(i) for i in range(1, r + 1)}
-        for nm in ('u1', 'u6', 'u10', 'u15'):
-            val[nm] = B.zero()
-        val['t0'] = B.zero()
+        cnames = ['c%d' % i for i in range(1, nt + 1)]
+        names = list(ts) + cnames + list(gs) + list(weights) + list(aux)
+        self.ring = R = PolynomialRing(QQ, names)
+        self._positions = {g: i for i, g in enumerate(R.gens())}
+        formulas = {name: R(maple_to_sage(e))
+                    for name, e in {**ts, **gs, **aux}.items()}
 
-        def ev(expr):
-            f = Rg(maple_to_sage(expr)) if isinstance(expr, str) else expr
-            return f(*[val.get(str(g), B.zero()) for g in Rg.gens()])
+        # Coefficients of prod(1 + t_i z).
+        elementary = [R.one()] + [R.zero()] * nt
+        for i in range(1, nt + 1):
+            t = R('t%d' % i)
+            for j in range(i, 0, -1):
+                elementary[j] += t * elementary[j - 1]
+        formulas.update(zip(cnames, elementary[1:]))
 
-        for i, e in sorted(_T[key].items()):
-            val['t%d' % i] = ev(e)
-        ts = [val['t%d' % i] for i in range(1, n + 1)]
-        from sage.all import prod
-        from itertools import combinations
-        for k in range(1, n + 1):
-            val['c%d' % k] = sum((prod(c) for c in combinations(ts, k)), B.zero())
-        for i in gam_idx:
-            val['G%d' % i] = ev(_GAM[key][i])
-        self.values = val
-        self._ev = ev
-        self.relations = {}
-        for d, e in sorted(_RHO.get(key, {}).items()):
-            f = Rg(maple_to_sage(e))
-            if key == ('E', 8) and d in (20, 24, 30):
-                for a in E8_AUX:
-                    lhs, rhs = a.split('=', 1)
-                    lhs = Rg(maple_to_sage(lhs.strip()))
-                    if lhs == Rg('t0'):
-                        continue
-                    f = f.subs({lhs: Rg(maple_to_sage(rhs))})
-            self.relations[d] = f
-        self.schubert_generators = {d: Rg(maple_to_sage(e)) for d, e in sorted(_X.get(key, {}).items())}
-        self._top = _TOP.get(key)
+        @cache
+        def value(name):
+            if name in weights:
+                return weights[name]
+            return self(formulas[name])
+
+        self.values = Family(names, value, lazy=True)
+        self.relations = {d: R(maple_to_sage(e)) for d, e in _RHO.get(key, {}).items()}
+        self.schubert_generators = {d: R(maple_to_sage(e)) for d, e in _X.get(key, {}).items()}
 
     def __getitem__(self, name):
         """Value (a Borel polynomial) of a symbol, e.g. ``TW['G3']``."""
@@ -139,7 +125,12 @@ class GeneratorSystem:
         :attr:`ring`) as a Borel polynomial."""
         if isinstance(f, str):
             f = self.ring(maple_to_sage(f))
-        return self._ev(self.ring(f))
+        f = self.ring(f)
+        B = self.cohomology.borel_ring
+        arguments = [B.zero()] * self.ring.ngens()
+        for symbol in f.variables():
+            arguments[self._positions[symbol]] = self[str(symbol)]
+        return B(f(*arguments))
 
     def gens(self):
         return self.ring.gens()
@@ -151,10 +142,6 @@ class GeneratorSystem:
     def schubert_generator(self, d):
         """``x[d]`` (E8) as a Borel polynomial."""
         return self(self.schubert_generators[d])
-
-    def maple_top_class(self):
-        """The top class used by ``BGG.mpl`` (G2, F4) as a Borel polynomial, or ``None``."""
-        return None if self._top is None else self(self._top)
 
     def __repr__(self):
         return "Toda-Watanabe generators for %s" % (self.flag,)

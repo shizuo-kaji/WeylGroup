@@ -56,7 +56,16 @@ def test_graphs():
     assert G2.is_isomorphic(H)
     gk = X.gkm_graph()
     assert gk.num_edges() == 24 * 6 // 2
-    assert all(len(gk.edge_label(a, b)) == 3 for a, b, l in gk.edges(sort=False)[:5]) or True
+    for flag in (X, FlagManifold('A3', parabolic=[1, 3])):
+        graph = flag.gkm_graph()
+        expected = set()
+        for word in flag.elements():
+            for beta in flag.root_data.positive_roots:
+                reflected = flag.minimal_representative(flag.reflection_word(beta.root) + word)
+                if len(reflected) > len(word):
+                    expected.add((word, reflected, beta.root))
+        assert graph.num_edges() == len(expected)
+        assert set(graph.edge_iterator()) == expected
     P = FlagManifold('A3', parabolic=[1, 3])
     assert P.gkm_graph().num_edges() == 6 * 4 // 2
     assert FlagManifold('A2').weak_order_graph('left').num_edges() == 6

@@ -20,7 +20,11 @@ name        basis                                  ``m``
 ==========  ====================================  =====================
 """
 
-from sage.all import CartanType, RootSystem, QQ, ZZ, matrix, vector, identity_matrix, prod
+from functools import cached_property
+from math import prod
+from operator import index as integer_index
+
+from sage.all import CartanType, RootSystem, QQ, ZZ, matrix, vector, identity_matrix
 
 COORDINATE_SYSTEMS = ('e', 'w', 'a')
 
@@ -83,6 +87,8 @@ class Coordinates:
             self.reflection.append(identity_matrix(QQ, m) - a.column() * self.pairing[p:p + 1, :])
         for S in self.reflection:
             S.set_immutable()
+        for M in (self._from_root, self._from_weight, self.pairing):
+            M.set_immutable()
 
     # -- vectors -----------------------------------------------------------
     def from_root(self, c):
@@ -105,26 +111,43 @@ class Coordinates:
         v[k] = QQ(1)
         return vector(QQ, v)
 
+    @staticmethod
+    def signed_permutation(M):
+        """Images (axis, sign) of the basis when the matrix is a signed permutation."""
+        if not M.is_square():
+            return None
+        out = []
+        for col in M.columns():
+            nz = col.nonzero_positions()
+            if len(nz) != 1 or abs(col[nz[0]]) != 1:
+                return None
+            out.append((nz[0], int(col[nz[0]])))
+        return tuple(out) if len({j for j, sign in out}) == M.nrows() else None
+
+    @cached_property
+    def signed_reflections(self):
+        return tuple(self.signed_permutation(S) for S in self.reflection)
+
     def conversion_matrix(self, other):
         """Matrix ``M`` with ``M * v`` = coordinates in ``other`` of the element whose
         coordinates in ``self`` are ``v``.
 
-        Conversions *out of* ``'e'`` coordinates project onto the span of the roots
-        (the centre of a reductive group is killed), conversions *into* ``'e'`` use
-        Sage's ambient fundamental weights.
+        Conversions out of ambient coordinates kill the central subspace.
+        Conversions into ambient coordinates take values in the span of the
+        roots, so every conversion intertwines the Weyl actions. For the
+        conventional integral lifts of weights in type A use :meth:`from_weight`.
         """
         if not isinstance(other, Coordinates):
             other = self.root_data.coordinates(other)
+        if other.root_data.cartan_type != self.root_data.cartan_type:
+            raise ValueError("coordinate systems must have the same Cartan type")
         if other.name == self.name:
             return identity_matrix(QQ, self.dimension)
-        # self -> weight coordinates -> other
+        if self.name == 'a':
+            return other._from_root
         if self.name == 'w':
-            to_w = identity_matrix(QQ, self.dimension)
-        elif self.name == 'a':
-            to_w = self.pairing
-        else:
-            to_w = self.pairing
-        return other._from_weight * to_w
+            return other._from_root * self._from_root.inverse()
+        return other._from_weight * self.pairing
 
     def __repr__(self):
         return "Coordinates('%s') of %s" % (self.name, self.root_data.cartan_type)
@@ -140,7 +163,7 @@ class RootData:
         sage: R.cartan
         ((2, -1), (-2, 2))
         sage: [b.root for b in R.positive_roots]
-        [(1, 0), (0, 1), (1, 1), (1, 2)]
+        [(0, 1), (1, 0), (1, 1), (1, 2)]
     """
 
     def __init__(self, cartan_type):
@@ -187,10 +210,33 @@ class RootData:
     def coordinates(self, name):
         """The :class:`Coordinates` object ``'e'``, ``'w'`` or ``'a'`` (cached)."""
         if isinstance(name, Coordinates):
-            return name
+            if name.root_data.cartan_type != self.cartan_type:
+                raise ValueError("coordinate system belongs to a different Cartan type")
+            name = name.name
         if name not in self._coords:
             self._coords[name] = Coordinates(self, name)
         return self._coords[name]
+
+    def parabolic_nodes(self, labels):
+        nodes = frozenset(integer_index(i) for i in labels)
+        if not nodes.issubset(self.index_set):
+            raise ValueError("parabolic must be a subset of the index set %s" % (self.index_set,))
+        return tuple(sorted(nodes))
+
+    def relative_roots(self, parabolic):
+        parabolic = self.parabolic_nodes(parabolic)
+        outside = [p for p, i in enumerate(self.index_set) if i not in parabolic]
+        return [b for b in self.positive_roots if any(b.root[p] for p in outside)]
+
+    def weyl_group_index(self, parabolic):
+        """Index of a standard parabolic Weyl subgroup, from positive-root heights.
+
+        The height product for the Weyl group Poincaré polynomial evaluated
+        at 1 is the product of (h+1)/h. The heights of the Levi roots agree
+        in both systems, so those factors cancel in the index.
+        """
+        relative = self.relative_roots(parabolic)
+        return ZZ(prod(b.height + 1 for b in relative) // prod(b.height for b in relative))
 
     def default_coordinates(self):
         """``'e'`` for the classical types A-D, ``'w'`` otherwise."""
@@ -201,7 +247,46 @@ class RootData:
 
     def root_index(self, root):
         """Index of a positive root given in root coordinates (or ``None``)."""
-        return self._root_index.get(tuple(int(c) for c in root))
+        return self._root_index.get(tuple(root))
+
+    def positive_root(self, c):
+        """The positive root in the pair {c, -c}; reject non-roots."""
+        c = tuple(c)
+        k = self.root_index(c)
+        if k is None:
+            k = self.root_index(tuple(-x for x in c))
+        if k is None:
+            raise ValueError("%s is not a root" % (c,))
+        return self.positive_roots[k]
+
+    def word_positions(self, word):
+        """Positions of the simple reflections in a word (a single label is allowed)."""
+        labels = (word,) if hasattr(word, '__index__') else word
+        return tuple(self.position[i] for i in labels)
+
+    def act_on_weight(self, word, weight, inverse=False):
+        """Apply a Weyl word, or its inverse, directly in weight coordinates."""
+        v = tuple(weight)
+        if len(v) != self.rank:
+            raise ValueError("weight coordinate vector has the wrong dimension")
+        positions = self.word_positions(word)
+        for p in (positions if inverse else reversed(positions)):
+            v = self.reflect_weight(p, v)
+        return v
+
+    def dominant_word(self, v):
+        """Lexicographically first reduced word carrying the dominant orbit point to ``v``."""
+        if len(v) != self.rank:
+            raise ValueError("weight coordinate vector has the wrong dimension")
+        word = []
+        while True:
+            for p, c in enumerate(v):
+                if c < 0:
+                    word.append(self.index_set[p])
+                    v = self.reflect_weight(p, v)
+                    break
+            else:
+                return tuple(word)
 
     def is_positive_root(self, c):
         return tuple(c) in self._root_index
@@ -216,6 +301,8 @@ class RootData:
 
     def reflect_root(self, p, c):
         """``s_p`` applied to a vector in root coordinates."""
+        if len(c) != self.rank:
+            raise ValueError("root coordinate vector has the wrong dimension")
         k = sum(c[q] * self.cartan[p][q] for q in range(self.rank))
         if not k:
             return c
@@ -225,6 +312,8 @@ class RootData:
 
     def reflect_weight(self, p, v):
         """``s_p`` applied to a vector in weight coordinates."""
+        if len(v) != self.rank:
+            raise ValueError("weight coordinate vector has the wrong dimension")
         k = v[p]
         if not k:
             return v
@@ -233,10 +322,12 @@ class RootData:
 
     def root_to_weight(self, c):
         r = self.rank
+        if len(c) != r:
+            raise ValueError("root coordinate vector has the wrong dimension")
         return tuple(sum(c[q] * self.cartan[p][q] for q in range(r)) for p in range(r))
 
     def weyl_group_order(self):
-        return self.cartan_type.root_system().root_lattice().weyl_group().cardinality()
+        return self.weyl_group_index(())
 
     def degrees(self):
         """Degrees of the basic invariants of the Weyl group."""

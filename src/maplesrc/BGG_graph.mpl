@@ -15,82 +15,51 @@ with(WeylOps):
 # H,L := wbruhat(F4, {}, 'L')
 # plot_poset(H, labels = L, stretch = 1)
 
-wbruhat:=proc(R,roots::set:={}, lr::symbol:='L', upto::integer :=0)
-             local H,i,j,w,newweyl,oldweyl,p,pos,wlabel,udim;
-  udim := `if`(upto>0,upto,nops(pos_roots(R)));
-  wlabel:=[[]]; oldweyl:=[[]];
-  H:=NULL;
-  while nops(wlabel[-1])<udim and nops(oldweyl)>0 do
-    newweyl:=[];
-  	for i  from 1 to nops(oldweyl) do
-	    for j in {$1..rank(R)} minus roots do
-	    	w:=`if`(lr='L',reduce([j,op(oldweyl[i])],R),reduce([op(oldweyl[i]),j],R));
-			if nops(w)=nops(oldweyl[i])+1 then
-				if not member(w, newweyl, 'pos') then
-					H:=H, [nops(wlabel)-nops(oldweyl)+i, nops(wlabel)+nops(newweyl)+1];
-					newweyl:=[op(newweyl), w];
-				else
-					H:=H, [nops(wlabel)-nops(oldweyl)+i, nops(wlabel)+pos];
-				end if;
-			end if;
-	    end do;
-	end do;
-    wlabel:=[op(wlabel), op(newweyl)]; oldweyl:=newweyl;
-  end do;
-  return {H},table([seq(i = convert(wlabel[i], 'string'), i = 1 .. nops(wlabel))]):
-end proc:
-
-# Draw strong bruhat diagram
-#
-# Example:
-# H,L,E := wbruhat(F4, {}, 3)
-# plot_poset(H, labels = L, stretch = 1)
-# E contains edge labeling
-
-sbruhat := proc (R, roots::set:={}, upto::integer:=0)
-local H, w, r, v, i, j, beta, pos, newvects, newreps, vects,
-    len, reps, oldvects, oldreps, edge, udim,B,P;
-
-    B := base(R); r := nops(B); P:=pos_roots(R);
-    udim := `if`(upto>0,upto,nops(P));
-	newvects := [add(weights(R)[i], i={$1..r} minus roots)];
-    newreps := []; reps := [[]]; vects := newvects;
-
-    for len from 1 to udim do;
-		oldvects := newvects; oldreps := [newreps];
-		newvects := []; newreps := NULL;
-		for j to nops(oldvects) do
-			for i to r do
-				if 0 < iprod(B[i], oldvects[j]) then
-					v := reflect(B[i], oldvects[j]);
-					if not member(v, newvects) then
-						newvects := [op(newvects), v];
-						newreps := newreps, reduce([i, op(oldreps[j])], R)
-					end if
-				end if
-			end do
-		end do;
-		if newreps=NULL then break; end if;
-        reps := [op(reps), newreps];
-        vects := [op(vects), op(newvects)];
-    end do;
-
-    H:= NULL;
-    for j from 1 to nops(vects) do
-        for beta in P do
-            if iprod(beta,vects[j])>0 then
-                v:=reflect(beta,vects[j]);
-                if member(v,vects,'pos') then
-                    edge[j,pos]:=root_coords(beta,R);
-                    H:= H, [j,pos];
-                end if;
+wbruhat := proc(R,roots::set:={},lr::symbol:='L',upto::nonnegint:=0)
+    local labels,levels,words,idx,H,k,j,u,v,d;
+    if not lr in {'L','R'} then error "expected side L or R" end if;
+    if lr='R' and roots<>{} then error "right multiplication on cosets is undefined" end if;
+    d := `if`(upto>0,upto,nops(pos_roots(R)));
+    levels := PReducedWd(R,roots,d);
+    words := [[],seq(op(u),u=levels)];
+    idx := table([seq(words[k]=k,k=1..nops(words))]);
+    H := NULL;
+    for u in words do
+        for j to rank(R) do
+            if lr='L' then v := reduce([j,op(u)],R) else v := reduce([op(u),j],R) end if;
+            if nops(v)=nops(u)+1 and assigned(idx[v]) then
+                H := H,[idx[u],idx[v]];
             end if;
         end do;
     end do;
-    return {H},table([seq(i=[i,reps[i]],i=1..nops(reps))]),edge;
-end proc;
+    labels := table([seq(k=convert(words[k],string),k=1..nops(words))]);
+    return {H},eval(labels);
+end proc:
 
-
+# GKM graph: all reflection edges, oriented by increasing Bruhat length.
+sbruhat := proc(R,roots::set:={},upto::nonnegint:=0)
+    local B,P,d,levels,words,idx,vectors,rho,H,edge,k,j,b,v,target,u;
+    B := base(R); P := pos_roots(R);
+    d := `if`(upto>0,upto,nops(P));
+    levels := PReducedWd(R,roots,d);
+    words := [[],seq(op(u),u=levels)];
+    rho := add(weights(R)[j],j={$1..rank(R)} minus roots);
+    vectors := [seq(reflect(seq(B[j],j=u),rho),u=words)];
+    idx := table([seq(vectors[k]=k,k=1..nops(words))]);
+    edge := table(); H := NULL;
+    for k to nops(words) do
+        for b in P do
+            if iprod(b,vectors[k])<=0 then next end if;
+            v := reflect(b,vectors[k]);
+            if assigned(idx[v]) then
+                target := idx[v];
+                edge[k,target] := root_coords(b,R);
+                H := H,[k,target];
+            end if;
+        end do;
+    end do;
+    return {H},table([seq(k=[k,words[k]],k=1..nops(words))]),eval(edge);
+end proc:
 
 # check if v is minimal w.r.t. a reflection subgroup;
 has_descent:=proc(w::list,refsub_gen::set,R) local ref;
@@ -119,14 +88,21 @@ end proc:
 
 # strong bruhat graph w.r.t. a reflection subgroup geenrated by
 # (non-simple) roots
-refbruhat:=proc(R,refsub::set:={},upto::integer:=0) local H,i,j,r,u,v,w,len,
+refbruhat:=proc(R,refsub::set:={},upto::nonnegint:=0) local H,i,j,r,u,v,w,len,closure,old,
     reps,newreps,oldreps,vects,newvects,oldvects,refsub_gen,udim,pos,ref,P,B,edge;
     B:=base(R); r:=rank(R);
     P:=pos_roots(R);
     udim := `if`(upto>0,upto,nops(P));
 
+    if not refsub subset ({op(P)} union {seq(-u,u=P)}) then error "expected roots" end if;
+    closure := refsub union {seq(-u,u=refsub)};
+    do
+        old := closure;
+        closure := old union {seq(seq(reflect(ref,u),u=old),ref=refsub)};
+        if closure=old then break end if;
+    end do;
     refsub_gen:={};
-    for ref in refsub do;
+    for ref in closure intersect {op(P)} do
         vec2fc(reflect(ref,interior_pt(R)),B,'w');
         refsub_gen:={op(refsub_gen),w};
     end do;
@@ -152,20 +128,19 @@ refbruhat:=proc(R,refsub::set:={},upto::integer:=0) local H,i,j,r,u,v,w,len,
 				end if
 			end do
 		end do;
-		if newreps={} then break; end if;
+		if newreps=[] then break; end if;
         reps := [op(reps), op(newreps)];
         vects := [op(vects), op(newvects)];
     end do;
 
     # edges
-    H:=NULL;
+    edge := table(); H:=NULL;
     for j from 1 to nops(vects) do;
         for ref in P do
             if iprod(ref,vects[j])<0 then next; end if;
             vec2fc(reflect(ref,vects[j]),R,'w');
             w:=ref_reduce(w,refsub_gen,R):
-            member(w,reps,'pos');
-            if j<pos then
+            if member(w,reps,'pos') and nops(w)>nops(reps[j]) then
                 if assigned(edge[j,pos]) then
                     edge[j,pos]:=[op(edge[j,pos]),root_coords(ref,R)];
                 else

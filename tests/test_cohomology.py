@@ -229,6 +229,127 @@ def test_gradient_hessian():
 def test_custom_top_class():
     X = FlagManifold('G2')
     H = X.cohomology()
-    T = X.toda_watanabe_generators().maple_top_class()
+    x1, x2 = H.gens()
+    T = (-3*x1**6 + 2*x1**5*x2) / 4
     X.set_top_class(T)
     assert H.to_schubert(H.top_class()) == H.schubert_class(X.elements()[-1])
+
+    with pytest.raises(ValueError):
+        X.set_top_class(T + 1)
+
+
+def test_integral_representation_lattice():
+    H = FlagManifold('A1').cohomology()
+    x = H.gens()[0]
+    [(lhs, rhs)] = H.integral_representatives([2*x/3], 1)
+    assert lhs == 2*H.X(1)
+    assert rhs.parent().base_ring() is ZZ and rhs == 3*rhs.parent().gen()
+    # Multiple generators can cancel denominators before any one does.
+    rows = H.integral_representatives([x/2, x/2], 1)
+    assert len(rows) == 2
+    assert all(lhs == H.to_schubert(rhs(x/2, x/2)) for lhs, rhs in rows)
+    g1, g2 = rows[0][1].parent().gens()
+    assert (H.X(1), 2*g2) in rows and (0, g1-g2) in rows
+    assert H.integral_representatives([x*x], 1) == []
+    with pytest.raises(ValueError):
+        H.integral_representatives([1+x], 1)
+
+
+def test_parabolic_representative_domain():
+    F = FlagManifold('A2', [1])
+    H, HT = F.cohomology(), F.equivariant_cohomology()
+    for ring in (H, HT):
+        x = ring.gens()[0]
+        for convert in (ring.to_schubert, ring.to_borel, ring.integral):
+            with pytest.raises(ValueError, match='W_P-invariant'):
+                convert(x)
+    x = HT.gens()[0]
+    for operation in (HT.to_gkm, lambda f: HT.localize(f, ())):
+        with pytest.raises(ValueError, match='W_P-invariant'):
+            operation(x)
+    for operation in (H.weight, H.root):
+        with pytest.raises(ValueError, match='side'):
+            operation(1, side='y')
+    with pytest.raises(ValueError, match='side'):
+        HT.weight(1, side='z')
+
+
+def test_gkm_values_as_python_or_sage_integers():
+    HT = FlagManifold('A1').equivariant_cohomology()
+    space = HT.gkm_space
+    assert space([1, 1]) == space([ZZ.one(), ZZ.one()]) == HT.X(()).to_gkm()
+    assert HT.schubert_basis[1] == HT.schubert_basis[ZZ.one()] == HT.X(1)
+    with pytest.raises(ValueError, match='one value'):
+        space([1])
+    with pytest.raises(ValueError, match='GKM'):
+        space([1, 0]).integral()
+
+    # The localization sum is zero, even though the values violate a second edge.
+    HT = FlagManifold('A2').equivariant_cohomology()
+    invalid = HT.gkm_space({(): 1, (1,): 1})
+    assert not invalid.is_gkm()
+    assert HT.euler_class(()) == -HT.euler_class(1)
+    with pytest.raises(ValueError, match='GKM'):
+        invalid.integral()
+
+
+def test_exceptional_bgg_recursion_with_two_descents():
+    F = FlagManifold('F4')
+    H, HT = F.cohomology(), F.equivariant_cohomology()
+    w = (1, 2, 1)
+    for ring in (H, HT):
+        f = ring.X(w).to_borel()
+        assert ring.divided_difference(1, f) == ring.X((1, 2)).to_borel()
+        assert ring.divided_difference(2, f) == ring.X((2, 1)).to_borel()
+        assert ring.divided_difference(3, f) == 0
+        assert ring.divided_difference(4, f) == 0
+        assert ring.to_schubert(f) == ring.X(w)
+
+
+def test_e8_borel_without_enumerating_full_flag(monkeypatch):
+    F = FlagManifold('E8', range(1, 8))
+    def no_full_flag(*args):
+        pytest.fail("a single Schubert class should not enumerate the full Weyl group")
+    monkeypatch.setattr(F, 'full_flag', no_full_flag)
+    H, HT = F.cohomology(), F.equivariant_cohomology()
+    for w in ((), (8,), (7, 8), (6, 7, 8)):
+        f, double = H.X(w).to_borel(), HT.X(w).to_borel()
+        assert H.is_invariant(f) and H.to_schubert(f) == H.X(w)
+        assert HT.is_invariant(double) and HT.to_schubert(double) == HT.X(w)
+        assert HT.to_gkm(double) == HT.X(w).to_gkm()
+
+
+def test_exceptional_auxiliary_generators():
+    F = FlagManifold('E8', range(1, 8))
+    tw = F.toda_watanabe_generators()
+    assert tw['u1'] == tw('u[1]') == tw['t8'] == -F.cohomology().gens()[7]
+    # At t8 = -t7 = 1, all gamma_i and t0 vanish.
+    point = [0]*7 + [-1]
+    for d, value in ((6, 0), (10, 0), (15, -58)):
+        u = tw['u%d' % d]
+        assert u.is_homogeneous() and u.degree() == d
+        assert u(*point) == value
+    g2 = FlagManifold('G2').toda_watanabe_generators()
+    assert g2['c3'] == g2['t1'] * g2['t2'] * g2['t3']
+    assert 'u1' not in g2.ring.variable_names()
+
+
+@pytest.mark.parametrize('t,J,coords', [
+    ('A2', (), 'a'), ('B2', (), 'e'), ('G2', (1,), 'w'),
+    ('D4', (1, 3, 4), 'e'), ('A2', (1, 2), 'e'),
+])
+def test_ordinary_borel_integral(t, J, coords):
+    F = FlagManifold(t, J, coordinates=coords)
+    H, HT = F.cohomology(), F.equivariant_cohomology()
+    top = H.relative_top_class()
+    lam = sum((H.weight(i) for i in F.root_data.index_set if i not in J), H.borel_ring.zero())
+    d = F.dimension()
+    for f in (top, 1 + top + lam**(d+1), lam**d, H.borel_ring.zero()):
+        assert H.integral(f) == H.to_schubert(f).integral()
+    assert H.integral(HT.X(F.elements()[-1]).to_gkm()) == 1
+
+
+def test_e8_adjoint_projective_degree():
+    H = FlagManifold('E8', range(1, 8)).cohomology()
+    # Weyl dimension formula for the adjoint embedding E8/P8 -> P(V_omega8).
+    assert H.integral(H.weight(8)**57) == 126937516885200

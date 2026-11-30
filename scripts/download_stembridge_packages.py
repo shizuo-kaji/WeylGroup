@@ -4,13 +4,17 @@
 from __future__ import annotations
 
 import argparse
+import tarfile
+from io import BytesIO
 from pathlib import Path
 from urllib.request import urlopen
 
 
+BASE_URL = "https://websites.umich.edu/~jrs/software/"
 PACKAGES = {
-    "coxeter.txt": "https://websites.umich.edu/~jrs/software/coxeter2.4v.txt",
-    "posets.txt": "https://websites.umich.edu/~jrs/software/posets2.4v.txt",
+    "coxeter.txt": ("coxeter2.4v.txt", None),
+    "posets.txt": ("posets2.4v.txt", None),
+    "traverse.txt": ("coxeter2.4.tar.gz", "coxeter/examples/traverse"),
 }
 
 
@@ -21,7 +25,9 @@ def display_path(path: Path) -> str:
         return str(path)
 
 
-def download(url: str, destination: Path, force: bool = False) -> None:
+def download(
+    url: str, destination: Path, force: bool = False, member: str | None = None
+) -> None:
     if destination.exists() and not force:
         print(f"skip {display_path(destination)} (already exists; use --force to overwrite)")
         return
@@ -29,19 +35,25 @@ def download(url: str, destination: Path, force: bool = False) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     with urlopen(url) as response:
         data = response.read()
+    if member is not None:
+        with tarfile.open(fileobj=BytesIO(data)) as archive:
+            with archive.extractfile(member) as source:
+                data = source.read()
+    if not data.startswith(b"#"):
+        raise ValueError(f"Expected Maple source at {url}")
     destination.write_bytes(data)
     print(f"wrote {display_path(destination)} ({len(data)} bytes)")
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="Download Stembridge's coxeter/weyl and posets Maple packages."
+        description="Download Stembridge's Maple packages and the traverse worksheet helper."
     )
     parser.add_argument(
         "--data-dir",
         type=Path,
         default=Path(__file__).resolve().parents[1] / "data",
-        help="directory where coxeter.txt and posets.txt are stored",
+        help="directory where coxeter.txt, posets.txt and traverse.txt are stored",
     )
     parser.add_argument(
         "--force",
@@ -50,8 +62,8 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    for filename, url in PACKAGES.items():
-        download(url, args.data_dir / filename, force=args.force)
+    for filename, (path, member) in PACKAGES.items():
+        download(BASE_URL + path, args.data_dir / filename, force=args.force, member=member)
 
 
 if __name__ == "__main__":

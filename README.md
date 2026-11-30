@@ -1,175 +1,272 @@
 # Ordinary and Equivariant Cohomology/K-theory of Flag Manifolds
 
-Schubert calculus on generalised flag manifolds `G/P` (any finite crystallographic type,
-any parabolic): BGG/Demazure operators, Schubert and Grothendieck polynomials, GKM
-localisation, structure constants, and fast conversion between the
-**three presentations** of the (equivariant) cohomology and K-theory.
+Schubert calculus on generalised flag manifolds `G/P` in SageMath and Maple, by Shizuo Kaji.
+The Sage package computes Schubert products, BGG and Demazure operators, and fixed-point
+localisations for finite crystallographic types and their parabolics.
 
-- Author: Shizuo Kaji
+## Getting started with SageMath
 
-References
-- S. Kaji, *Three presentations of torus equivariant cohomology of flag manifolds*, arXiv:1504.01091
-- S. Kaji, *Geometric representations of finite groups on real toric spaces*, arXiv:1704.08591
-- S. Kaji, *Suspension splittings and self-maps of flag manifolds*, arXiv:1802.01809
-- S. Billey, *Kostant polynomials and the cohomology ring for G/B*, Duke Math. J. 96 (1999)
-- J. R. Stembridge, *coxeter and weyl package*, <http://www.math.lsa.umich.edu/~jrs/maple.html>
-
-The repository contains the original **Maple** code (`src/maplesrc/`, `worksheets/`) and
-a complete rewrite for **SageMath** (`bgg_sage/`).
-
----
-
-## The three presentations
-
-For `T ⊂ B ⊂ P ⊂ G`, let `S = Q[y] = H*_T(pt)` and `W^P` the minimal coset representatives.
-`H*_T(G/P; Q)` has three descriptions, and `bgg_sage` converts between all of them:
-
-```
-                         Borel presentation
-             polynomials f(x, y) in  Q[x]^{W_P} ⊗_{Q[x]^W} Q[y]
-                ▲                    │                      │
-  Σ c_w(y) 𝔖_w(x,y)                  │ f ↦ Σ_w (∂_w f)|_{x=y} X_w     │ f ↦ ( f(v(y), y) )_{v ∈ W^P}
-  (double Schubert polynomials)      ▼                      ▼
-      Schubert presentation  ───────────────────▶  GKM presentation
-   Σ_w c_w X_w,  c_w ∈ S,  w ∈ W^P    X_w ↦ (X_w|_v)    functions W^P → S satisfying
-   (basis indexed by the Weyl group)  (Billey)          f(v) ≡ f(s_γ v) mod γ   (GKM graph)
-                         ◀───────────────────
-                    upper-triangular solve:  c_v = r(v) / X_v|_v
-```
-
-| from → to | method | algorithm |
-|---|---|---|
-| Borel → Schubert | `to_schubert(f)` | `f = Σ_w (∂_w f)\|_{x=y} X_w`; one divided difference per element (BFS over `W^P`) |
-| Borel → GKM | `to_gkm(f)` | localisation `x ↦ v(y)` at every fixed point |
-| Schubert → GKM | `c.to_gkm()` | Billey's formula in recursive form (memoised) |
-| GKM → Schubert | `to_schubert(g)` | upper triangularity w.r.t. Bruhat order (exact division; raises if not GKM) |
-| Schubert → Borel | `c.to_borel()` | `Σ c_w 𝔖_w(x, y)`, double Schubert polynomials from the top class by `∂` |
-| GKM → Borel | `to_borel(g)` | GKM → Schubert → Borel |
-
-The same holds for ordinary cohomology (Borel ↔ Schubert, `y = 0`) and for equivariant
-K-theory (Laurent polynomials, structure sheaves of Schubert varieties, Demazure operators).
-
-## Requirements
-
-- SageMath (tested with 10.7). No other dependencies.
-
-```bash
-sage -python -m pytest tests          # or: python -m pytest tests  inside the Sage environment
-```
-
-## Quick start
+Start SageMath in the repository root. The Sage package runs independently of Maple and
+requires no downloaded data. The [demo notebook](demo.ipynb) includes calculations for
+Grassmannians and exceptional types.
 
 ```python
 from bgg_sage import FlagManifold
 
-X  = FlagManifold('A2')                      # SL_3/B ; FlagManifold('E8', parabolic=[1,3,4,5,6,7,8]) = E8/P2
-X.elements()                                 # W^P as canonical (lex-least) reduced words
-# [(), (1,), (2,), (2, 1), (1, 2), (1, 2, 1)]
+X = FlagManifold('A2')
+HT = X.equivariant_cohomology()
+x1, x2 = HT.borel_ring.gens()[:2]
+y1, y2 = HT.base_ring.gens()[:2]  # coefficients in the Schubert basis
 
-HT = X.equivariant_cohomology()              # H_T^*(G/P)
-x1, x2, x3, y1, y2, y3 = HT.borel_ring.gens()
-
-c = HT.to_schubert(x1^2)                     # Borel  -> Schubert
-# y1^2*X[] + (y1+y2)*X[1] + X[2,1]
-g = c.to_gkm()                               # Schubert -> GKM
-# y1^2*pt[] + y2^2*pt[1] + y2^2*pt[1,2] + y3^2*pt[1,2,1] + y1^2*pt[2] + y3^2*pt[2,1]
-HT.to_schubert(g) == c                       # GKM -> Schubert : True
-c.to_borel()                                 # Schubert -> Borel : x1^2
-
-X1 = HT.schubert_class(1)                    # an integer i means the word (i,)
-X1 * X1                                      # equivariant structure constants
-# -(y1-y2)*X[1] + X[2,1]
-HT.double_schubert_polynomial((1,2,1)).factor()
-# (-1) * (-x1 + y2) * (x2 - y1) * (x1 - y1)       = (x1-y1)(x1-y2)(x2-y1)
-HT.integral(x1^2*x2)                         # push-forward to a point: 1
-HT.left_divided_difference(1, HT.X((1,2)))   # X[2]     (acts on y)
-HT.right_divided_difference(2, HT.X((1,2)))  # X[1]     (acts on x, G/B only)
-
-H = X.cohomology()                           # ordinary cohomology
-H.schubert_polynomials()
-# {(): 1, (1,): x1, (2,): x1 + x2, (2, 1): x1^2, (1, 2): x1*x2, (1, 2, 1): x1^2*x2}
-H.to_schubert(x1*x2 + x1^2)                  # Maple's Char_e : X[1,2] + X[2,1]
-H.X(1) * H.X(2)                              # X[1,2] + X[2,1]
-
-Gr = FlagManifold('A3', parabolic=[1,3])     # Grassmannian Gr(2,4)
-s = Gr.cohomology().X(2);  s^4               # 2*X[2,1,3,2]
-
-K = FlagManifold('A2').k_theory()            # K_T(G/P) ⊗ Q
-O = K.schubert_class
-O(1) * O(2)                                  # O[1,2] + (-1)*O[1,2,1] + O[2,1]
-K.to_xy(K.grothendieck_polynomial((1,2))).factor()   # Lascoux–Schützenberger variables
-# (x2*y1 - x2 - y1) * (x1*y1 - x1 - y1)
-
-E = FlagManifold('E7', parabolic=[1,2,3,4,5,6])      # Freudenthal variety E7/P7
-h = E.cohomology().X(7);  E.cohomology().integral(h^27)   # degree 13110   (0.03 s)
+c = HT.to_schubert(x1**2)
+assert c == y1**2 * HT.X(()) + (y1 + y2) * HT.X(1) + HT.X((2, 1))
+assert HT.to_schubert(c.to_gkm()) == c
+assert c.to_borel() == x1**2
+assert HT.integral(x1**2 * x2) == 1
 ```
 
-## Conventions
-
-All conventions are the standard ones in Sage's (Bourbaki) labelling and realisation.
-
-- **Coordinates.** `FlagManifold(..., coordinates=...)` chooses the basis of `t*` used for the
-  variables: `'e'` (ambient `ε_k`, default for types A–D), `'w'` (fundamental weights,
-  default for E, F, G) or `'a'` (simple roots). `x_k` and `y_k` both stand for the `k`-th basis
-  vector, on the `G/P` side and on the `BT` side respectively. In `'e'` coordinates type A is
-  `GL_n` (the centre is kept).
-- **BGG operators.** `∂_i f = (f − s_i f)/α_i` on `x`; `∂_w = ∂_{b_1}⋯∂_{b_k}` for
-  `w = s_{b_1}⋯s_{b_k}`; `∂_i X_w = X_{ws_i}` if `ws_i < w`, else 0. Schubert polynomials
-  `S_w = ∂_{w^{-1}w_0} S_{w_0}`; `X_{s_i} = ω_i` (in `'e'` coordinates, Sage's ambient fundamental weight).
-- **Localisation.** `f(x,y)|_v = f(v(y), y)`, so `X_{s_i}|_v = vω_i − ω_i` and
-  `X_w|_w = ∏_{β>0, w^{-1}β<0} (−β)` (Billey's formula with negative roots); the tangent
-  weights at `v ∈ W^P` are `v(Φ^+ \ Φ_P^+)`.
-- **Left operators.** `δ_i` acts on the equivariant parameters,
-  `(δ_i f)(v) = (s_i(f(s_i v)) − f(v))/α_i`, and `δ_i X_w = X_{s_i w}` if `s_i w < w`.
-- Type `A_{n}` in `'e'` coordinates gives exactly the Lascoux–Schützenberger Schubert and double
-  Schubert polynomials, `𝔖_{w_0} = ∏_{i+j≤n+1}(x_i − y_j)`, and structure constants agree with
-  Sage's `SchubertPolynomialRing`.
-- **K-theory.** Variables `X_k = e^{x_k}`, `Y_k = e^{y_k}`; Demazure operator
-  `π_i f = (f − X^{−α_i} s_i f)/(1 − X^{−α_i})`, `π_i O_w = O_{ws_i}` (`ws_i < w`);
-  `O_w|_w = ∏(1 − Y^β)`; `χ(O_w) = 1`. `K.to_xy` rewrites in `x_i = 1 − X_i^{-1}`, `y_i = 1 − Y_i`.
-- **Words.** Elements of `W^P` are written by their lexicographically least reduced word
-  (the same normal form as Stembridge's `reduce`). In the user API an integer `i` means `(i,)`.
-
-### Relation with the Maple code
-
-The Maple code uses Stembridge's realisation, whose positive roots are the *negatives* of
-Bourbaki's in type A (`α_j = e_{j+1} − e_j`), and BGG operator `Δ_i = −(f − s_i f)/α_i`.
-
-| type | Maple → Sage |
-|---|---|
-| A | identical (same polynomials, same words) |
-| B, C, D | `e_i ↦ −e_{n+1−i}`, node `i ↦ n+1−i` |
-| E, F, G (weight coordinates) | `w_i ↦ −ω_i` (labels agree; Maple's F4 uses the transposed Cartan matrix = Bourbaki F4) |
-
-`X.toda_watanabe_generators()` transports the Toda–Watanabe generators `t_i, γ_i, ρ_i, x_i`
-of `BGG.mpl`/`E8gen.mpl` by `w_i ↦ −ω_i`, so that **every Maple `Char_w` expansion is
-reproduced verbatim**, e.g. for `E8/P2`
+The `parabolic` argument lists the simple reflections of the **Levi subgroup**.
+For example, node 2 is omitted for the Grassmannian of 2-planes in dimension 4.
+Integration of the fourth power of the hyperplane class gives its Plücker degree.
 
 ```python
-E = FlagManifold('E8', parabolic=[1,3,4,5,6,7,8]); H = E.cohomology(); TW = E.toda_watanabe_generators()
-H.to_schubert(TW('(-G[3]+t[0]^3)*(-t[0])'))    # X[3,5,4,2] + X[6,5,4,2]   (BGG_example.mw)
-H.to_schubert(TW.relation(8))                   # 0
-H.to_schubert(TW.schubert_generator(3))         # -X[5,4,2]   (E8gen.mpl's x[3] is X[[5,4,2]] up to (-1)^3)
+H = FlagManifold('A3', parabolic=[1, 3]).cohomology()
+assert H.integral(H.X(2)**4) == 2
 ```
 
-Formulas from the worksheets can be pasted in Maple syntax (`G[3]`, `t[0]`, `c(3)`, `w[2]`).
+For equivariant K-theory, `K.O(w)` denotes the structure sheaf of the opposite
+Schubert variety. A double Grothendieck polynomial represents the same class in
+Laurent coordinates.
 
-## API overview
+```python
+K = FlagManifold('G2').k_theory()
+w = (1, 2, 1)
+G = K.grothendieck_polynomial(w)
+assert K.to_schubert(G) == K.O(w)
+assert K.to_gkm(G) == K.O(w).to_gkm()
+```
 
-`FlagManifold(cartan_type, parabolic=(), coordinates=None, product_method='gkm')`
+The examples below run on SageMath 10.10. Run the tests with
+`sage -python -m pytest tests` from the repository root.
 
-| object | main methods |
+## Computing generators and defining relations
+
+`X.borel_presentation(k)` presents the ordinary cohomology ring over
+`k = QQ`, `ZZ`, or `GF(p)` for prime `p`. Set `equivariant=True` to present
+the torus-equivariant ring over the same coefficients. For example, the
+integral presentation of the projective plane gives the hyperplane relation.
+
+```python
+from sage.all import GF, QQ, ZZ
+from bgg_sage import FlagManifold
+
+X = FlagManifold('A2', parabolic=[2])
+P = X.borel_presentation(ZZ)
+h, = P.gens()
+assert P.degrees == (1,)           # h has cohomological degree two
+assert h**3 in P.ideal()
+assert P.schubert_coordinates(h**2) == {(2, 1): 1}
+
+T = X.equivariant_cohomology().borel_presentation(GF(2))
+assert len(T.parameters()) == 3   # ambient GL_3 torus
+assert all(T.schubert_coordinates(r) == {} for r in T.relations)
+```
+
+`P.ring` is the polynomial ring containing `P.relations`, and
+`P.quotient_ring()` constructs its quotient. The fibre generators in
+`P.gens()` have cohomological degrees twice the entries of `P.degrees`.
+Each equivariant parameter has degree two. `P.schubert_coordinates(f)`
+returns a dictionary indexed by reduced words, with coefficients in
+`P.coefficient_ring` (a polynomial ring in the torus parameters in the
+equivariant case). `P.schubert_lifts()` and `P.borel_lifts()` identify the
+generators in the package's rational Schubert and Borel models. Borel
+representatives can involve denominators even for integral classes.
+For an integral or modular equivariant calculation, the torus coordinates
+must express the roots of each acting factor over the chosen coefficient ring.
+Fundamental-weight (`'w'`) and simple-root (`'a'`) coordinates satisfy this
+condition and specify the corresponding torus actions.
+
+For standard types A and C the construction compares the total Chern
+classes of the tautological blocks. Types B and D also use block formulas
+when two is invertible and the torus weights are defined in the chosen
+coordinates. In the general case the construction computes generator
+products on the Schubert basis of the quotient. This cost grows with
+`|W/W_P|`, especially for equivariant products on large flags.
+Integral lattices and linear algebra over the chosen field detect changes
+in generators at torsion primes. For example, on `G2/B` the two divisor
+classes generate over `QQ`, while `ZZ` and `GF(2)` also require a
+generator of cohomological degree six.
+
+## The three presentations
+
+For `T ⊂ B ⊂ P ⊂ G`, let `S = H*_T(pt; Q) = Q[y]` and let `W^P` be the set of minimal
+representatives of `W/W_P`. An equivariant cohomology class can be given by a Borel
+polynomial, its coefficients in the Schubert basis over `S`, or its values at the
+torus fixed points. In the diagram, `S_x` and `S_y` denote the polynomial rings
+on the character space in the two sets of variables. A Borel representative on
+`G/P` is invariant under the Levi Weyl group in the `x` variables.
+
+<p align="center">
+  <img src="docs/three_presentations.svg" alt="Borel, Schubert and GKM presentations and the conversions between them" width="860">
+</p>
+
+| Conversion | Method | Calculation |
+|---|---|---|
+| Borel → Schubert | `HT.to_schubert(f)` | The coefficient of `X_w` is `∂_w f` evaluated at `x = y`. |
+| Borel → GKM | `HT.to_gkm(f)` | Restrict to each fixed point by substituting `x = v(y)`. |
+| Schubert → GKM | `c.to_gkm()` | Compute fixed-point restrictions by Billey's formula. |
+| GKM → Schubert | `HT.to_schubert(g)` | Solve the triangular system in Bruhat order. |
+| Schubert → Borel | `c.to_borel()` | Sum the double Schubert polynomials with their Schubert coefficients. |
+| GKM → Borel | `HT.to_borel(g)` | Expand in the Schubert basis, then convert to a polynomial. |
+
+Ordinary cohomology uses the Borel and Schubert presentations with `y = 0`.
+Equivariant K-theory uses the same three conversion methods with Laurent polynomials.
+For a reduced word `w = (b₁,…,bₖ)`, the coefficient of `O_w` in a Borel polynomial
+is `((π_{b₁}−1)⋯(π_{bₖ}−1) f)` evaluated at `X = Y`.
+
+| Object | Further computations |
 |---|---|
-| `FlagManifold` | `elements()`, `dimension()`, `weyl` (`WeylQuotient`), `minimal_representative`, `multiply`, `inverse`, `length`, `left_descents`, `right_descents`, `bruhat_le`, `reflection_word`, `one_line`, `relative_positive_roots`, `bruhat_graph`, `gkm_graph`, `weak_order_graph`, `reflection_bruhat_graph`, `toda_watanabe_generators`, `set_top_class` |
-| `X.cohomology()` | `borel_ring`, `schubert_class`/`X`, `to_schubert` (= Maple `Char`), `to_borel`, `schubert_polynomial(s)`, `top_class`, `relative_top_class`, `structure_constants`, `chevalley`, `multiply_by_weight`, `integral`, `poincare_pairing`, `divided_difference`, `apply_divided_differences`, `right_action`, `integral_representatives` (HNF; Maple `Schubert_Polynomials`), `gradient`, `hessian` |
-| `X.equivariant_cohomology()` | `base_ring` (`S`), `borel_ring`, `schubert_basis`, `gkm_space`, `to_schubert`/`to_gkm`/`to_borel`, `xi`/`localization` (Billey), `gkm_class`, `localize`, `double_schubert_polynomial(s)`, `structure_constants`, `chevalley`, `left/right_divided_difference`, `left/right_action`, `integral`, `euler_class`, `point_class`, `is_gkm`, `forget`, `orbit_sum` |
-| `X.k_theory()` | `to_schubert`/`to_gkm`/`to_borel`, `psi` (K-Billey), `grothendieck_polynomial(s)` (types A, C; `set_top_class` otherwise), `demazure`, `demazure_word`, `euler_characteristic`, `ideal_sheaf_class`, `left_action`, `first_chern_class`, `tangent_class`, `dual`, `to_xy`, `forget` |
+| `FlagManifold` | `elements()`, `dimension()`, `bruhat_le`, `bruhat_graph`, `gkm_graph`, `weak_order_graph` |
+| `X.cohomology()` | `schubert_polynomials`, `structure_constants`, `chevalley`, `integral`, `poincare_pairing`, `integral_representatives` |
+| `X.equivariant_cohomology()` | `double_schubert_polynomial`, `localize`, `is_gkm`, `euler_class`, `point_class`, `integral`, `forget` |
+| `X.k_theory()` | `grothendieck_polynomial`, `demazure`, `ideal_sheaf_class`, `euler_characteristic`, `tangent_class`, `dual`, `forget` |
 
-Elements of the Schubert presentation (`X[w]`, K-theory `O[w]`) and of the GKM presentation
-(`pt[v]`) are Sage `CombinatorialFreeModule` elements: they support `+`, `*`, scalars from `S`,
-and the methods `.to_gkm()`, `.to_borel()`, `.to_schubert()`, `.integral()`.
+### Conventions
 
-### Maple → Sage correspondence
+- **Words.** The package uses Sage's Bourbaki node labels and the lexicographically least reduced word. The integer `i` denotes the word `(i,)`, and `()` is the identity. On a quotient, `X.left_word_action(u, v)` gives the coset of `uv`. Group multiplication, inversion and the right weak order are available on `G/B`.
+- **Coordinates.** Choose `coordinates='e'` for ambient coordinates, `'w'` for fundamental weights, or `'a'` for simple roots. Cohomology defaults to `'e'` in types A–D and `'w'` in exceptional types. Ambient coordinates in type A retain the centre of `GL_n`. Coordinate conversion to the ambient space embeds the semisimple weight space in the root span. The method `from_weight` in ambient coordinates selects Sage’s fundamental-weight lifts.
+- **Divided differences.** On the `x` variables, `∂_i f = (f − s_i f)/α_i`. For `w = s_{b₁}⋯s_{bₖ}`, use `∂_w = ∂_{b₁}⋯∂_{bₖ}`. The right operator sends `X_w` to `X_{ws_i}` at a right descent and to zero otherwise. Right operators on classes require the full flag manifold. The left operator acts on the equivariant parameters and removes a left descent.
+- **Localisation.** At the fixed point `v`, the divisor `X_{s_i}` restricts to `vω_i − ω_i`. The diagonal restriction of `X_w` is the product of `−β` over positive roots with `w⁻¹β < 0`.
+- **K-theory.** The variables are `X_k = exp(x_k)` and `Y_k = exp(y_k)`. The Demazure operator is `π_i f = (f − X^{−α_i} s_i f)/(1 − X^{−α_i})`. The default exponent lattice uses ambient coordinates for flags in types A and C with `coordinates='e'`, and fundamental weights otherwise. Use `K.to_xy(G)` for the variables `x_i = 1 − X_i⁻¹`, `y_i = 1 − Y_i`.
+
+### Double Grothendieck polynomials
+
+For a minimal representative `w ∈ W^P`, `K.grothendieck_polynomial(w)` returns
+a Laurent polynomial for `O_w`. The default representatives of the unit and a
+simple divisor are `1` and `1 − Y^{ω_i}/X^{ω_i}`. Higher classes use Demazure
+operators along a chain from the full-flag point class.
+
+| Type | Top class in ambient coordinates |
+|---|---|
+| `A_n` | `∏_{i+j≤n+1} (1 − Y_j/X_i)` |
+| `C_n` | `∏_{i≤j} (1 − Y_j/X_i) · ∏_{i<j} (1 − 1/(X_i Y_j))` |
+
+When a closed top formula is unavailable, the package computes it in Steinberg's weight basis.
+This construction uses the full Weyl group and has a limit of 1,000 elements, including
+when the parabolic quotient is small. For larger groups such as F4, use Schubert or GKM
+classes directly, or supply a full-flag point representative with `K.set_top_class(f)`.
+
+The boundary ideal sheaf is computed by Möbius inversion in the Bruhat order
+on `W^P`. For the projective plane its Euler characteristic gives a short check.
+
+```python
+K = FlagManifold('A2', parabolic=[1]).k_theory()
+I = K.ideal_sheaf_class(())
+assert I == K.O(()) - K.O(2)
+assert K.euler_characteristic(I) == 0
+```
+
+The K-theoretic Euler class `K.tangent_class()` is
+`λ₋₁(T*G/P) = ∏ (1 − X^{−β})` over positive roots outside the Levi.
+
+## Exceptional generators and reflection invariants
+
+The Toda–Watanabe generators are available in the flag's Borel ring.
+Expressions from the Maple worksheets can use `G[3]`, `t[0]`, `c(3)` and `w[2]`.
+For example, the degree-eight relation on `E8/P2` vanishes in the Schubert presentation.
+
+```python
+E = FlagManifold('E8', parabolic=[1, 3, 4, 5, 6, 7, 8])
+H = E.cohomology()
+TW = E.toda_watanabe_generators()
+assert H.to_schubert(TW.relation(8)) == 0
+assert H.to_schubert(TW('(-G[3]+t[0]^3)*(-t[0])')) == H.X((3, 5, 4, 2)) + H.X((6, 5, 4, 2))
+```
+
+For the noncrystallographic reflection groups H3 and H4, `icosahedral_invariants`
+returns a dictionary of orbit sums indexed by polynomial degree. Each sum takes one
+linear form per antipodal vertex pair.
+
+| Type | Default field | Orbit | Polynomial degrees |
+|---|---|---|---|
+| H3 | `GF(11)` | 6 pairs of icosahedron vertices | 2, 6, 10 |
+| H4 | `GF(31)` | 60 pairs of 600-cell vertices | 2, 12, 20, 30 |
+
+To work over another exact field, pass a root of `t² = t + 1` as `golden_ratio`.
+For instance, if `a` generates `QuadraticField(5, 'a')`, use
+`icosahedral_invariants('H4', golden_ratio=(1+a)/2)` for the characteristic-zero sums.
+
+With each variable in cohomological degree two, `steenrod_P1` computes the first
+Steenrod reduced power. To express the result in homogeneous generators, use
+`invariant_expansion`. It solves for the coefficients separately in each degree.
+For H4, reducing the result modulo the squares of the four generators gives
+
+```python
+from bgg_sage import icosahedral_invariants, invariant_expansion, steenrod_P1
+
+F = icosahedral_invariants('H4')
+generators = [F[d] for d in (2, 12, 20, 30)]
+power = invariant_expansion(steenrod_P1(F[2]), generators, names=('f2', 'f12', 'f20', 'f30'))
+assert power(*generators) == steenrod_P1(F[2])
+R = power.parent()
+f2, f12, f20, f30 = R.gens()
+squares = R.ideal([g**2 for g in R.gens()])
+assert squares.reduce(power) == 15*f2*f30 - 5*f12*f20
+```
+
+`newton_power_sum(d, [e1, …, en])` evaluates `Σ u_i^d` from the elementary
+symmetric functions of the `u_i`. Newton's identities use only addition and
+multiplication, so the `e_i` can be elements of a finite field or a polynomial
+quotient ring. Worked examples include the full F4 short-root product, an E8
+root reflection and power sums modulo 23 and 37. [Demo notebook](demo.ipynb)
+
+## Maple usage
+
+Run the following command from the repository root to download the Vanilla editions of
+Stembridge's `coxeter`/`weyl` and `posets` packages and the `traverse` worksheet helper.
+It creates a local `data/` directory. Use `--force` to refresh an existing copy.
+
+```bash
+python3 scripts/download_stembridge_packages.py
+```
+
+Start Maple in the same directory.
+
+```maple
+restart:
+read "data/coxeter.txt":
+read "data/posets.txt":
+read "src/maplesrc/WeylOps.mpl":
+read "src/maplesrc/BGG.mpl":
+setup(A3, {}):
+schubertpolys():
+Char_e(e1*e2 + e1^2);
+```
+
+For manual installation, save the two Vanilla files as `data/coxeter.txt` and
+`data/posets.txt`, and the `traverse` example as `data/traverse.txt`.
+[Maple packages](https://websites.umich.edu/jrs/maple.html) · [Coxeter examples](https://websites.umich.edu/~jrs/software/coxexamples.html)
+
+The [Maple worksheets](worksheets/) use bare filenames in their initialisation cells.
+When running from the repository root, prefix the package and `traverse.txt` reads with
+`data/` and the project's `.mpl` reads with `src/maplesrc/`. The Weyl representation
+worksheet uses `traverse.txt` to enumerate orbits.
+
+For ordinary cohomology, `setup(E8, {1,3,4,5,6,7,8})` selects `E8/P2`.
+The third argument bounds the precomputed word length. For instance,
+`setup(E8, {}, 8)` computes through degree eight on the full flag.
+For equivariant calculations `setupT(R, roots)` enumerates the entire quotient.
+Maple provides integral top-class formulas for equivariant K-theory in types
+A and C. The Sage implementation also computes with the full weight lattice
+in types such as B and G2. With the Stembridge packages installed, run the Maple
+checks from the repository root with `maple -q -e2 tests/test_maple.mpl`.
+
+### Maple to Sage correspondence
+
+Maple uses Stembridge's conventions, including `Δ_i = −(1 − s_i)/α_i`.
+For type A of rank at least two, the ambient variables and node labels agree. For types B and C,
+send `e_i` to `−e_{n+1−i}` and node `i` to `n+1−i`. In the exceptional weight
+coordinates used by the Maple worksheets, `w_i` corresponds to `−ω_i`.
 
 | Maple | Sage |
 |---|---|
@@ -194,87 +291,15 @@ and the methods `.to_gkm()`, `.to_borel()`, `.to_schubert()`, `.integral()`.
 | `grad`, `hess` | `gradient`, `hessian` |
 | `E8gen.mpl`, exceptional `setup` | `toda_watanabe_generators()` |
 
-## Implementation and performance
+## References
 
-- `W^P` is enumerated through the orbit of `ρ_P = Σ_{i∉P} ω_i` (integer vectors); left/right
-  multiplication, descents, Bruhat order and reflections are table look-ups.
-- Polynomials live in Singular-backed rings. Divided differences on the `x` side are computed
-  in an internal basis (fundamental weights + centre) where each simple reflection changes one
-  variable, i.e. a single Singular `subst`.
-- Localisations use Billey's formula in recursive form (right recursion on `G/B`, left recursion on `G/P`).
-- Ordinary structure constants are computed exactly from localisations evaluated at a
-  regular point (they have degree 0), which makes products on large `G/P` immediate.
-
-Timings (Apple M-series, SageMath 10.7):
-
-| task | time |
-|---|---|
-| enumerate `W` for E6 (51 840) / `W^P` for E8/P2 (17 280) | 0.56 s / 0.16 s |
-| all Schubert polynomials A5/B (720) / F4/B (1152) | 0.86 s / 1.2 s |
-| all double Schubert polynomials A4/B / D4/B | 0.2 s / 11.5 s |
-| Borel → Schubert, degree-7 equivariant polynomial on A4/B | 0.03 s |
-| `X_7^27` on E7/P7 (degree 13110) | 0.03 s |
-| `Char(ρ_12)` on E8/P2 | 0.4 s |
-
-## Changes from the previous Sage port
-
-The previous port (`bgg_sage` before this rewrite, Symbolic Ring based) has been replaced. Problems fixed:
-
-- Maple formulas written in Stembridge's realisation were combined with Sage's Bourbaki roots
-  and with Maple's sign of `Δ`, so signs were wrong (e.g. `S_{()} = −1` and `Char(e1) = −X_1`
-  for A2) and top classes of types B, C were wrong (`∂_{w_0} T ≠ 1`).
-- Billey's formula applied the prefix reflections in the wrong order (`X_{s_1}|_{w_0}` was `−e_2+e_3`).
-- Exceptional top classes (E7, E8) were left in unevaluated `t`-variables; right operators on `G/P`
-  silently returned 0; equivariant `BGGT_X` used the non-equivariant action.
-- Everything ran in the Symbolic Ring with Maxima simplification (slow, and expressions such as
-  `S_{()}` were returned unsimplified).
-
-Notes on the Maple code found while porting: the F4 top class in `BGG.mpl`
-(`(−255887γ3⁴γ4³+178123γ4⁶)/173408256000`) lies in the ideal (its expansion is 0, as are those of
-`γ3⁸`, `γ4⁶`, `t0²⁴`), so `bgg_sage` uses `∏β/|W|` for F4.
-
-## Maple usage
-
-Requires Stembridge's *coxeter and weyl* and *posets* packages.
-Download the "Vanilla" editions into the `data/` directory with:
-
-```bash
-python3 scripts/download_stembridge_packages.py
-```
-
-Use `--force` to overwrite existing local copies.
-
-```maple
-restart:
-read "data/coxeter.txt":
-read "data/posets.txt":
-read "src/maplesrc/WeylOps.mpl":
-read "src/maplesrc/BGG.mpl":
-setup(A3, {});          # Lie type A3 / B
-schubertpolys();        # Schubert polynomials
-Char_e(e1*e2 + e1^2);   # expand a polynomial in the Schubert basis
-```
-
-## Directory structure
-
-```
-BGG/
-├── README.md
-├── bgg_sage/                  SageMath package
-│   ├── __init__.py            exports FlagManifold, RootData, WeylQuotient
-│   ├── flag.py                FlagManifold (front end, top classes, Schubert polynomials)
-│   ├── roots.py               root data, coordinate systems (e, w, a)
-│   ├── weyl.py                fast W^P combinatorics (orbit encoding, Bruhat order, actions)
-│   ├── _poly.py               polynomial rings, internal basis, fast reflections/localisation
-│   ├── cohomology.py          Cohomology / EquivariantCohomology (Borel, Schubert, GKM)
-│   ├── ktheory.py             EquivariantKTheory (Borel, Schubert, GKM)
-│   ├── graphs.py              Bruhat, GKM, weak order and reflection-subgroup graphs
-│   ├── exceptional.py         Toda–Watanabe generators (G2, F4, E6, E7, E8)
-│   └── _e8data.py             E8 data extracted from E8gen.mpl
-├── tests/                     pytest suite (Sage, LS polynomials, Billey, positivity, Maple values)
-├── demo.ipynb                 demonstration notebook
-├── src/maplesrc/              Maple sources (.mpl)
-├── worksheets/                Maple worksheets (.mw)
-├── data/                      Stembridge packages and E8 data for Maple
-└── scripts/                   helper scripts
-```
+- S. Kaji, *Three presentations of torus equivariant cohomology of flag manifolds*, [arXiv:1504.01091](https://arxiv.org/abs/1504.01091)
+- S. Kaji, *Geometric representations of finite groups on real toric spaces*, [arXiv:1704.08591](https://arxiv.org/abs/1704.08591)
+- S. Kaji, *Suspension splittings and self-maps of flag manifolds*, [arXiv:1802.01809](https://arxiv.org/abs/1802.01809)
+- I. N. Bernstein, I. M. Gelfand, S. I. Gelfand, *Schubert cells and cohomology of the spaces G/P*, Russian Math. Surveys 28 (1973), 1–26, [doi:10.1070/RM1973v028n03ABEH001557](https://doi.org/10.1070/RM1973v028n03ABEH001557)
+- S. Billey, *Kostant polynomials and the cohomology ring for G/B*, Duke Math. J. 96 (1999), 205–224, [doi:10.1215/S0012-7094-99-09606-0](https://doi.org/10.1215/S0012-7094-99-09606-0)
+- H. Duan, X. Zhao, *Schubert presentation of the cohomology ring of flag manifolds G/T*, LMS J. Comput. Math. 18 (2015), 489–506, [doi:10.1112/S1461157015000133](https://doi.org/10.1112/S1461157015000133)
+- B. Kostant, S. Kumar, *T-equivariant K-theory of generalized flag varieties*, J. Differential Geom. 32 (1990), 549–603, [doi:10.4310/jdg/1214445320](https://doi.org/10.4310/jdg/1214445320)
+- R. Steinberg, *On a theorem of Pittie*, Topology 14 (1975), 173–177, [doi:10.1016/0040-9383(75)90025-7](https://doi.org/10.1016/0040-9383(75)90025-7)
+- H. Toda, T. Watanabe, *The integral cohomology rings of F4/T and E6/T*, J. Math. Kyoto Univ. 14 (1974), [doi:10.1215/kjm/1250523239](https://doi.org/10.1215/kjm/1250523239)
+- J. R. Stembridge, [*coxeter and weyl packages* (Maple)](https://websites.umich.edu/jrs/maple.html)

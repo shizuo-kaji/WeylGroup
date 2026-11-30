@@ -63,29 +63,33 @@ minrep := proc(weyl::list, roots::set) local i,temp; global R;
 end proc:
 
 # enumerate all reduced words (minimal coset representatives) of "R" upto length "len"
-PReducedWd := proc (R, roots::set:={}, maxlen::integer:=nops(longest_elt(R)))
-  local B, r, v, i, j, len, newvects, newwords, words, oldvects;
+PReducedWd := proc (R, roots::set:={}, maxlen::nonnegint:=nops(pos_roots(R)))
+  local B, r, v, i, j, len, seen, vectors, words, oldvects, newwords, count;
     B := base(R); r := rank(B);
-	newvects := [add(weights(R)[i], i={$1..r} minus roots)];
+    if not roots subset {$1..r} then error "invalid Levi nodes %1", roots end if;
+    vectors := [add(weights(R)[i], i={$1..r} minus roots)];
     words := Array(0..maxlen); words[0]:=[[]];
     for len from 1 to maxlen do;
-        oldvects := newvects;
-        newvects := []; newwords := NULL;
+        oldvects := vectors;
+        seen := table(); vectors := table(); newwords := table(); count := 0;
         for j to nops(oldvects) do
             for i to r do
                 if 0 < iprod(B[i], oldvects[j]) then
                     v := reflect(B[i], oldvects[j]);
-                    if not member(v, newvects) then
-                        newvects := [op(newvects), v];
-                        newwords := newwords, reduce([i,op(words[len-1][j])],R);
+                    if not assigned(seen[v]) then
+                        seen[v] := true;
+                        count := count+1;
+                        vectors[count] := v;
+                        newwords[count] := reduce([i,op(words[len-1][j])],R);
                     end if
                 end if
             end do
         end do;
-        if newwords=NULL then break; end if;
-        words[len] := [newwords];
+        if count=0 then break end if;
+        vectors := [seq(vectors[j],j=1..count)];
+        words[len] := [seq(newwords[j],j=1..count)];
     end do;
-    return convert(words[1..len-1],list);
+    return [seq(words[j],j=1..len-1)];
 end proc;
 
 # iterative application of a function of simple roots for a weyl word poly
@@ -107,7 +111,7 @@ WeylFunc := proc(weyl, f::polynom, func::procedure) local i,temp;
     elif type(weyl, linear) then
 	  return add(coeff(weyl,ind)*procname(ind, f, func), ind=indets(weyl));
     else
-        print("error in WeylFunc:",weyl);
+        error "unsupported Weyl word %1", weyl;
     end if;
 end proc:
 
@@ -138,13 +142,12 @@ e2a := proc (el::{polynom, list}) global R;
 	  return el;
     elif type(el, linear) then
       return add(root_coords(el, R)[i]*a[i], i=1..rank(R));
-    elif type(el, `*`) or type(el, list) then
+    elif type(el, `*`) or type(el,`+`) or type(el,list) then
 	  return map(procname, el);
     elif type(el, `^`) then
 	  return procname(op(1,el))^op(2,el);
     else
-        print("error in e2a:",el);
-        return infinity;
+        error "cannot convert %1 to root coordinates", el;
     end if;
 end proc;
 
@@ -198,10 +201,11 @@ dimr := proc(R) local lie_type; option remember;
 end proc:
 
 # positive roots relative to a parabolic subgroup
-relative_roots := proc(R,roots::set) local L;
-    L:={seq(base(R)[i],i=roots)};
-    L:=orbit(L,R);
-    return {op(pos_roots(R))} minus {op(L)};
+relative_roots := proc(R,roots::set) local B, i;
+    B := base(R);
+    if not roots subset {$1..nops(B)} then error "invalid Levi nodes %1", roots end if;
+    if roots={} then return {op(pos_roots(R))} end if;
+    return {op(pos_roots(R))} minus {op(pos_roots([seq(B[i],i=roots)]))};
 end proc:
 
 # vector to reflection
@@ -216,28 +220,23 @@ action:=proc(w::list,el::polynom) global B;
 end proc:
 
 # one line notation of elements in classical groups
-oneline:=proc(weyl::list) local deg, lie_type, L, i; global R,pg;
-	lie_type := name_of(R);
-    if lie_type = cat('A',rank(R)) then
-        deg := rank(R)+1;
-    elif lie_type = cat('B',rank(R)) or lie_type = cat('C',rank(R)) or lie_type = cat('D',rank(R)) then
-        deg := 2*rank(R);
-    else
-        return -infinity;
+oneline := proc(weyl::list) global R; local t,n,i,j,v,result;
+    t := name_of(R); n := rank(R);
+    if t=A1 then
+        return `if`(irem(nops(weyl),2)=0,[1,2],[2,1]);
+    elif t=cat('A',n) then
+        n := n+1;
+    elif not t in {cat('B',n),cat('C',n),cat('D',n)} then
+        error "one-line notation requires a classical type";
     end if;
-    L:=convert(multperm(weyl,pg), 'permlist', deg);
-    if lie_type = cat('B',rank(R)) or lie_type = cat('C',rank(R)) or lie_type = cat('D',rank(R)) then
-        L:=L[-rank(R)..-1];
-        for i from 1 to nops(L) do;
-            if L[i]<=rank(R) then
-                L[i]:=L[i]-rank(R)-1;
-            else
-                L[i]:=L[i]-rank(R);
-            end if;
+    result := Array(1..n);
+    for i to n do
+        v := reflect(seq(base(R)[j],j=weyl),e(i));
+        for j to n do
+            if coeff(v,e(j))<>0 then result[i] := j*coeff(v,e(j)); break end if;
         end do;
-    end if;
-    return convert(L,array);
+    end do;
+    return convert(result,list);
 end proc:
-
 
 end module:
