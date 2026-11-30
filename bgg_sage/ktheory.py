@@ -1,409 +1,555 @@
+r"""
+`T`-equivariant `K`-theory of `G/P` (with rational coefficients) in three presentations.
+
+* **Borel**: Laurent polynomials in ``X_k = e^{x_k}`` (line bundles on `G/P`) and
+  ``Y_k = e^{y_k}`` (characters of `T`), `K_T(G/P)\otimes\QQ =
+  R(T)^{W_P}\otimes_{R(T)^W}R(T)`.
+* **Schubert**: the basis `O_w=[\mathcal O_{X^w}]` of structure sheaves of (opposite)
+  Schubert varieties, `w\in W^P`, coefficients in `R(T)=\QQ[Y^{\pm1}]`.
+* **GKM**: restrictions to the fixed points.
+
+Conventions (compatible with the cohomology module):
+
+* Demazure operator `\pi_i f=(f-X^{-\alpha_i}s_if)/(1-X^{-\alpha_i})` on ``X``;
+  `\pi_iO_w=O_{ws_i}` if `ws_i<w`, else `O_w`;
+* localisation `X^\lambda|_v=Y^{v\lambda}`; `O_w|_w=\prod_{\beta>0,\,w^{-1}\beta<0}(1-Y^\beta)`;
+* `\chi(O_w)=1`.
+
+Type `A_n` (``'e'`` coordinates) gives the double Grothendieck polynomials
+`\mathfrak G_{w_0}=\prod_{i+j\le n+1}(1-Y_j/X_i)` (``x_i=1-X_i^{-1}``, ``y_j=1-Y_j``
+recovers Lascoux--Schuetzenberger's `\prod(x_i+y_j-x_iy_j)`).
 """
-KTheoryMixin: equivariant K-theory of G/B (isoBGG operators, Grothendieck polynomials).
-"""
 
-from sage.all import QQ, SR, exp, prod
+from sage.all import QQ, ZZ, SageObject, LaurentPolynomialRing, identity_matrix, matrix, prod
+from sage.structure.element import Element as _SageElement
+
+from .cohomology import SchubertBasis, GKMSpace
 
 
-class KTheoryMixin:
-    """Mixin for K-theory computations."""
+class EquivariantKTheory(SageObject):
+    r"""`K_T(G/P)\otimes\QQ` with its Borel, Schubert and GKM presentations.
+
+    EXAMPLES::
+
+        sage: from bgg_sage import FlagManifold
+        sage: K = FlagManifold('A2').k_theory()
+        sage: O = K.schubert_class
+        sage: O(1) * O(2)
+        O[1,2] + O[2,1] - O[1,2,1]
+    """
+
+    def __hash__(self):
+        return id(self)
+
+    def __eq__(self, other):
+        return self is other
+
+    def __ne__(self, other):
+        return self is not other
+
+    def __init__(self, flag):
+        self.flag = flag
+        self.W = flag.weyl
+        rd = self.root_data = flag.root_data
+        coords = rd.coordinates(flag.coordinates)
+        self.coords = coords
+        m = coords.dimension
+        self.m = m
+        r = rd.rank
+        mats = []
+        for p in range(r):
+            S = coords.reflection[p]
+            if any(x not in ZZ for x in S.list()):
+                raise ValueError("the %s-lattice is not W-stable; use coordinates='w' for K-theory"
+                                 % coords.name)
+            mats.append(matrix(ZZ, S))
+        self._refl = mats
+        self._pair = [[int(x) for x in coords.pairing.row(p)] for p in range(r)]
+        if any(x not in ZZ for row in coords.pairing.rows() for x in row):
+            raise ValueError("non-integral pairing; use coordinates='w' for K-theory")
+        self._alpha = [tuple(int(x) for x in coords.from_root([1 if q == p else 0 for q in range(r)]))
+                       for p in range(r)]
+        yn = ['Y%d' % (k + 1) for k in range(m)]
+        xn = ['X%d' % (k + 1) for k in range(m)]
+        self.base_ring = LaurentPolynomialRing(QQ, m, yn)
+        self.borel_ring = LaurentPolynomialRing(QQ, 2 * m, xn + yn)
+        self.schubert_basis = SchubertBasis(self, self.base_ring, 'O')
+        self.gkm_space = GKMSpace(self, self.base_ring)
+        self._zero = self.base_ring.zero()
+        self._one = self.base_ring.one()
+        self._psi = {}
+        self._rdesc = {}
+        self._prod_cache = {}
+        self._mat_cache = {}
+        self._mono_cache = {}
+
+    def _repr_(self):
+        return "Equivariant K-theory of %s" % (self.flag,)
 
     # ------------------------------------------------------------------
-    #  Weyl group action in K-theory
-    # ------------------------------------------------------------------
+    def _idx(self, w):
+        return self.W.element(w)
 
-    def actK(self, weyl, f, LR='R'):
-        """Weyl group action on polynomials in K-theory."""
-        if isinstance(weyl, (tuple, list)):
-            if len(weyl) == 0:
-                return SR(f)
-            if len(weyl) > 1:
-                rest = tuple(weyl[:-1])
-                last = weyl[-1]
-                return self.actK(rest, self.actK((last,), f, LR), LR)
-            rt = weyl[-1]
+    def schubert_class(self, w):
+        """`O_w`, the class of the structure sheaf of the Schubert variety `X^w`."""
+        return self.schubert_basis.monomial(self.W.words[self._idx(w)])
+
+    O = schubert_class
+
+    def gens(self):
+        return self.borel_ring.gens()
+
+    def _schubert_from_dict(self, d):
+        W = self.W
+        return self.schubert_basis._from_dict({W.words[k]: c for k, c in d.items()}, remove_zeros=True)
+
+    def _schubert_to_dict(self, c):
+        W = self.W
+        return {W.index(w): a for w, a in c.monomial_coefficients().items()}
+
+    def _gkm_from_dict(self, f):
+        W = self.W
+        return self.gkm_space._from_dict({W.words[k]: c for k, c in f.items()}, remove_zeros=True)
+
+    def _gkm_to_dict(self, g):
+        W = self.W
+        return {W.index(w): a for w, a in g.monomial_coefficients().items()}
+
+    def _kind(self, x):
+        if isinstance(x, _SageElement):
+            P = x.parent()
+            if P is self.schubert_basis:
+                return 'schubert'
+            if P is self.gkm_space:
+                return 'gkm'
+        return 'borel'
+
+    # ------------------------------------------------------------------
+    #  exponent level helpers
+    # ------------------------------------------------------------------
+    def _Ymono(self, vec):
+        """``Y^vec`` (cached)."""
+        vec = tuple(int(c) for c in vec)
+        v = self._mono_cache.get(vec)
+        if v is None:
+            v = self.base_ring({vec: 1})
+            self._mono_cache[vec] = v
+        return v
+
+    def _root_vec(self, c):
+        return tuple(int(x) for x in self.coords.from_root(c))
+
+    def _elt_matrix(self, k):
+        M = self._mat_cache.get(k)
+        if M is None:
+            if k == 0:
+                M = identity_matrix(ZZ, self.m)
+            else:
+                p, kp = self.W.parent[k]
+                M = self._refl[p] * self._elt_matrix(kp)
+            M.set_immutable()
+            self._mat_cache[k] = M
+        return M
+
+    def demazure(self, i, f):
+        r"""Demazure operator `\pi_i` on the ``X`` variables of a Borel Laurent polynomial."""
+        p = self.root_data.position[int(i)]
+        return self.borel_ring(self._demazure_dict(p, self.borel_ring(f).dict()))
+
+    def _demazure_dict(self, p, d):
+        m = self.m
+        a = self._alpha[p]
+        pr = self._pair[p]
+        out = {}
+        for e, c in d.items():
+            e = tuple(e)
+            lam = e[:m]
+            n = sum(x * y for x, y in zip(pr, lam))
+            if n >= 0:
+                for t in range(n + 1):
+                    ne = tuple(lam[k] - t * a[k] for k in range(m)) + e[m:]
+                    out[ne] = out.get(ne, 0) + c
+            elif n <= -2:
+                for t in range(1, -n):
+                    ne = tuple(lam[k] + t * a[k] for k in range(m)) + e[m:]
+                    out[ne] = out.get(ne, 0) - c
+        return {e: c for e, c in out.items() if c}
+
+    def demazure_word(self, w, f):
+        r"""`\pi_{b_1}\cdots\pi_{b_k}f` for ``w = (b_1,...,b_k)``."""
+        d = self.borel_ring(f).dict()
+        for i in reversed(tuple(w)):
+            d = self._demazure_dict(self.root_data.position[int(i)], d)
+        return self.borel_ring(d)
+
+    def reflect_x(self, i, f):
+        """`s_i` acting on the ``X`` variables."""
+        p = self.root_data.position[int(i)]
+        S = self._refl[p]
+        m = self.m
+        out = {}
+        for e, c in self.borel_ring(f).dict().items():
+            e = tuple(e)
+            ne = tuple(S * vector_ZZ(e[:m])) + e[m:]
+            out[ne] = out.get(ne, 0) + c
+        return self.borel_ring(out)
+
+    # ------------------------------------------------------------------
+    #  K-theoretic localisations of Schubert classes
+    # ------------------------------------------------------------------
+    def _right_descent_set(self, k):
+        s = self._rdesc.get(k)
+        if s is None:
+            s = frozenset(self.W.right_descents(k))
+            self._rdesc[k] = s
+        return s
+
+    def psi(self, w, v):
+        r"""`O_w|_v`."""
+        return self._psi_entry(self._idx(w), self._idx(v))
+
+    localization = psi
+
+    def _psi_entry(self, w, v):
+        key = (w, v)
+        val = self._psi.get(key)
+        if val is not None:
+            return val
+        W = self.W
+        lw, lv = W.lengths[w], W.lengths[v]
+        if lw > lv or (lw == lv and w != v):
+            val = self._zero
+        elif lv == 0:
+            val = self._one
+        elif lw > 0 and not W.bruhat_le(w, v):
+            val = self._zero
+        elif W.parabolic:
+            # left recursion (stays inside W^P): v = s_p v1
+            #   O_w|_v = s_p(O_w|_v1)                                       if s_p w > w
+            #          = Y^a s_p(O_w|_v1) + (1 - Y^a) s_p(O_{s_p w}|_v1)     if s_p w < w
+            p, v1 = W.parent[v]
+            val = self._reflect_Y(p, self._psi_entry(w, v1))
+            if W.vectors[w][p] < 0:
+                Ya = self._Ymono(self._alpha[p])
+                val = Ya * val + (1 - Ya) * self._reflect_Y(p, self._psi_entry(W.left[p][w], v1))
         else:
-            rt = weyl
-        rt = int(rt)
-        ff = SR(f)
-        optK = getattr(self, 'optypeK', 'x')
-        if LR == 'R':
-            subs_dict = {}
-            if optK == 'x':
-                for j in range(1, self.dimr + 1):
-                    xj = self._x_var(j)
-                    new_val = self.refK(rt, xj)
-                    subs_dict[xj] = new_val
-            elif optK == 'u':
-                for j in range(1, self.dimr + 1):
-                    uj = self._u_var(j)
-                    new_val = self.refK(rt, uj)
-                    subs_dict[uj] = new_val
-            ff = ff.subs(subs_dict)
-        elif LR == 'L':
-            subs_dict = {}
-            if optK == 'x':
-                for j in range(1, self.dimr + 1):
-                    yj = SR.var(f'y{j}')
-                    new_val = self.refK(rt, yj)
-                    subs_dict[yj] = new_val
-            elif optK == 'u':
-                for j in range(1, self.dimr + 1):
-                    ej = self._e_var(j)
-                    ref_e = self._vec_to_e_expr(self.reflect(self.B[rt],
-                                                [QQ(1) if k == j - 1 else QQ(0) for k in range(self.dimr)]))
-                    subs_dict[ej] = ref_e
-                for i in self._index_set:
-                    ai = self._a_var(i)
-                    new_val = self.refK(rt, ai)
-                    subs_dict[ai] = new_val
-            ff = ff.subs(subs_dict)
-        return ff
+            word = W.words[v]
+            j = self.root_data.position[word[-1]]
+            v1 = W._word_index[word[:-1]]
+            val = self._psi_entry(w, v1)
+            if j in self._right_descent_set(w):
+                Yg = self._Ymono(self._root_vec(W.root_image(v1, j)))
+                val = Yg * val - (Yg - 1) * self._psi_entry(W.right_multiply(w, j), v1)
+        self._psi[key] = val
+        return val
 
-    def refK(self, rt, f):
-        """Reflection action on a symbol in K-theory."""
-        rt = int(rt)
-        if f.is_symbol():
-            s = str(f)
-            name = s.rstrip('0123456789')
-            idx_part = s[len(name):]
-            if idx_part == '':
-                return f
-            i = int(idx_part)
-            if name in ('x', 'y'):
-                v = self.reflect(self.B[rt],
-                                 [QQ(1) if k == i - 1 else QQ(0) for k in range(self.dimr)])
-                # Check if reflection gives ±e_j
-                from sage.all import vector
-                vv = vector(QQ, v)
-                for j in range(self.dimr):
-                    basis = [QQ(1) if k == j else QQ(0) for k in range(self.dimr)]
-                    if vv == vector(QQ, basis):
-                        return SR.var(f'{name}{j + 1}')
-                    if vv == vector(QQ, [-x for x in basis]):
-                        return -self.dual(SR.var(f'{name}{j + 1}'))
-                raise ValueError(f"refK not implemented for non-classical types")
-            elif name == 'u':
-                v = self.reflect(self.B[rt],
-                                 [QQ(1) if k == i - 1 else QQ(0) for k in range(self.dimr)])
-                return self.e2u(self._vec_to_e_expr(v))
-            elif name == 'a':
-                rc = self.root_coords(self.reflect(self.B[rt], self.B[i]))
-                return sum(QQ(rc[j]) * self._a_var(self._index_set[j])
-                           for j in range(self.rank))
-        return f
+    def _reflect_Y(self, p, a):
+        """`s_p` acting on an element of the representation ring."""
+        if not a or a.is_constant():
+            return a
+        S = self._refl[p]
+        out = {}
+        for e, c in a.dict().items():
+            ne = tuple(int(t) for t in S * vector_ZZ(tuple(e)))
+            out[ne] = out.get(ne, 0) + c
+        return self.base_ring(out)
 
-    def dual(self, f):
-        """Class of the dual bundle in K-theory."""
-        g = SR(f)
-        for i in range(1, self.dimr + 1):
-            g = g.subs({self._u_var(i): -self._u_var(i)})
-            g = g.subs({self._e_var(i): -self._e_var(i)})
-        for i in range(1, self.dimr + 1):
-            xi = self._x_var(i)
-            g = g.subs({xi: xi / (xi - 1)})
-            yi = SR.var(f'y{i}')
-            if yi in g.variables():
-                g = g.subs({yi: yi / (yi - 1)})
-        return SR(g)
+    def gkm_class(self, w):
+        return self.to_gkm(self.schubert_class(w))
 
     # ------------------------------------------------------------------
-    #  isoBGG (isobaric / Demazure) operators
+    #  conversions
     # ------------------------------------------------------------------
+    def to_schubert(self, x):
+        k = self._kind(x)
+        if k == 'schubert':
+            return x
+        if k == 'borel':
+            x = self.borel_to_gkm(x)
+        return self.gkm_to_schubert(x)
 
-    def isobaric_demazure(self, simple_root, f, lr='R'):
-        """Apply the isobaric Demazure operator."""
-        return self.isoBGG(simple_root, f, lr)
+    def to_gkm(self, x):
+        k = self._kind(x)
+        if k == 'gkm':
+            return x
+        if k == 'schubert':
+            return self.schubert_to_gkm(x)
+        return self.borel_to_gkm(x)
 
-    def isoBGG(self, rt, f, LR='R'):
-        """Isobaric BGG (Demazure) operator for K-theory."""
-        rt = int(rt)
-        optK = getattr(self, 'optypeK', 'x')
-        if LR == 'R':
-            if optK == 'u':
-                e_u = self.e2u(self._vec_to_e_expr(self.B[rt]))
-                return SR((f - exp(e_u) * self.actK((rt,), f)) / (1 - exp(e_u)))
-            elif optK == 'x':
-                return SR(((1 - self._x_var(rt + 1)) * f - (1 - self._x_var(rt)) * self.actK((rt,), f)) /
-                           (self._x_var(rt) - self._x_var(rt + 1)))
-        else:
-            raise NotImplementedError("isoBGG LR='L' not implemented")
+    def to_borel(self, x):
+        k = self._kind(x)
+        if k == 'borel':
+            return self.borel_ring(x)
+        if k == 'gkm':
+            x = self.gkm_to_schubert(x)
+        return self.schubert_to_borel(x)
 
-    def demazure_difference(self, simple_root, f, lr='R'):
-        """Apply the Demazure operator minus the identity."""
-        return self.isoBGG_dem(simple_root, f, lr)
+    def schubert_to_gkm(self, c):
+        W = self.W
+        f = {}
+        for w, a in self._schubert_to_dict(c).items():
+            for v in W.bruhat_upper_set(w):
+                x = self._psi_entry(w, v)
+                if x:
+                    f[v] = f.get(v, 0) + a * x
+        return self._gkm_from_dict(f)
 
-    def isoBGG_dem(self, rt, f, LR='R'):
-        """isoBGG - identity."""
-        return self.isoBGG(rt, f, LR) - f
+    def gkm_to_schubert(self, g):
+        return self._schubert_from_dict(self._gkm_dict_to_schubert(self._gkm_to_dict(g)))
 
-    def apply_isobaric_demazure(self, weyl, f, operator='isoBGG', lr='R'):
-        """Apply isobaric Demazure operators along a Weyl word."""
-        return self.isoBGGweyl(weyl, f, operator, lr)
-
-    def isoBGGweyl(self, weyl, f, func='isoBGG', LR='R'):
-        """Apply isoBGG along a word."""
-        if isinstance(weyl, (tuple, list)):
-            if len(weyl) == 0:
-                return f
-            temp = SR(f)
-            for i in reversed(weyl):
-                if func == 'isoBGG':
-                    temp = self.isoBGG(i, temp, LR)
-                elif func == 'isoBGG_dem':
-                    temp = self.isoBGG_dem(i, temp, LR)
+    def _gkm_dict_to_schubert(self, r):
+        W = self.W
+        lengths = W.lengths
+        r = {k: v for k, v in r.items() if v}
+        res = {}
+        while r:
+            v = min(r, key=lambda k: (lengths[k], k))
+            d = self._psi_entry(v, v)
+            q = r[v] // d
+            if q * d != r[v]:
+                raise ValueError("not a GKM class at %s" % (W.words[v],))
+            res[v] = q
+            for u in W.bruhat_upper_set(v):
+                x = self._psi_entry(v, u)
+                if not x:
+                    continue
+                val = r.get(u, 0) - q * x
+                if val:
+                    r[u] = val
                 else:
-                    temp = func(i, temp, LR)
-            return temp
-        return self.isoBGG(weyl, f, LR)
+                    r.pop(u, None)
+        return res
 
-    # ------------------------------------------------------------------
-    #  Evaluation and K2GKM
-    # ------------------------------------------------------------------
+    def localize(self, f, v):
+        """Restriction of a Borel Laurent polynomial to the fixed point ``v``."""
+        return self._localize_dict(self.borel_ring(f).dict(), self._idx(v))
 
-    def evaluate_k_at_fixed_point(self, weyl, f):
-        """Evaluate a K-theory class at a fixed point."""
-        return self.evK(weyl, f)
+    def _localize_dict(self, d, k):
+        m = self.m
+        M = self._elt_matrix(k)
+        out = {}
+        for e, c in d.items():
+            e = tuple(e)
+            lam = e[:m]
+            vl = M * vector_ZZ(lam) if any(lam) else (0,) * m
+            ne = tuple(int(a) + b for a, b in zip(vl, e[m:]))
+            out[ne] = out.get(ne, 0) + c
+        return self.base_ring({e: c for e, c in out.items() if c})
 
-    def evK(self, weyl, f):
-        """Evaluation at fixed point in K-theory."""
-        tw = tuple(weyl)
-        optK = getattr(self, 'optypeK', 'x')
-        if optK == 'x':
-            ff = self.actK(tw, SR(f))
-            for i in range(1, self.dimr + 1):
-                yi = SR.var(f'y{i}')
-                xi = self._x_var(i)
-                ff = ff.subs({xi: yi / (yi - 1)})
-            return SR(ff)
-        elif optK == 'u':
-            ff = self.actK(tw, SR(f))
-            for i in range(1, self.dimr + 1):
-                ff = ff.subs({self._u_var(i): self._e_var(i)})
-            return SR(ff)
+    def borel_to_gkm(self, f):
+        d = self.borel_ring(f).dict()
+        out = {}
+        for k in range(self.W.size):
+            val = self._localize_dict(d, k)
+            if val:
+                out[k] = val
+        return self._gkm_from_dict(out)
 
-    def k_to_gkm(self, f):
-        """Convert a K-theory class to GKM values."""
-        return self.K2GKM(f)
+    def borel_to_schubert(self, f):
+        return self.gkm_to_schubert(self.borel_to_gkm(f))
 
-    def K2GKM(self, f):
-        """Double polynomial to GKM presentation in K-theory."""
-        return [SR(self.evK(w, f)) for w in self.reduw]
+    # Schubert -> Borel via double Grothendieck polynomials -------------
+    def _top_double(self):
+        F = self.flag.full_flag()
+        T = F._cache.get('k_double_top')
+        if T is not None:
+            return T
+        typ, n = F._type()
+        if self.coords.name != 'e' or typ not in ('A', 'C'):
+            raise NotImplementedError("double Grothendieck polynomials are implemented for types A and C "
+                                      "in 'e' coordinates; use set_top_class() otherwise")
+        L = self.borel_ring
+        m = self.m
+        X = L.gens()[:m]
+        Y = L.gens()[m:]
+        if typ == 'A':
+            T = prod((1 - Y[j] / X[i] for i in range(n) for j in range(n - i)), L.one())
+        else:
+            T = prod((1 - Y[j] / X[i] for i in range(n) for j in range(i, n)), L.one())
+            T *= prod((1 - 1 / (X[i] * Y[j]) for i in range(n) for j in range(i + 1, n)), L.one())
+        F._cache['k_double_top'] = T
+        return T
 
-    # ------------------------------------------------------------------
-    #  Top Grothendieck polynomial
-    # ------------------------------------------------------------------
+    def set_top_class(self, f):
+        """Use the Borel Laurent polynomial ``f`` as the double Grothendieck polynomial of the
+        point class (it must localise to the point class at `w_0`)."""
+        F = self.flag.full_flag()
+        F._cache['k_double_top'] = F.k_theory().borel_ring(f)
+        F._cache.pop('k_double', None)
 
-    def top_k_class(self):
-        """Return the top double Grothendieck polynomial."""
-        return self.topK()
+    def _double_dicts(self):
+        F = self.flag.full_flag()
+        D = F._cache.get('k_double')
+        if D is not None:
+            return D
+        K = F.k_theory()
+        W = F.weyl
+        top = K._top_double().dict()
+        D = {W.longest: top}
+        for l in range(W.max_length, 0, -1):
+            for k in W.level(l):
+                g = D.get(k)
+                if g is None:
+                    continue
+                for j in W.right_descents(k):
+                    u = W.right_multiply(k, j)
+                    if u not in D:
+                        D[u] = K._demazure_dict(j, g)
+        F._cache['k_double'] = D
+        return D
 
-    def topK(self):
-        """Top double Grothendieck polynomial."""
-        optK = getattr(self, 'optypeK', 'x')
-        ct = self.cartan_type
-        t = ct.type()
-        r = self.rank
-        if optK == 'u':
-            if t == 'A':
-                result = SR(1)
-                for i in range(1, self.dimr):
-                    for j in range(1, self.dimr - i + 1):
-                        result *= (1 - exp(-self._u_var(i) + self._e_var(j)))
-                return result
-            elif t == 'B':
-                result = SR(1)
-                for i in range(1, r + 1):
-                    for j in range(1, i):
-                        result *= (1 - exp(self._u_var(i) - self._e_var(j)))
-                        result *= (1 - exp(self._u_var(i) + self._e_var(j)))
-                    result *= (1 - exp((self._u_var(i) - self._e_var(i)) / 2))
-                return result
-            elif t == 'C':
-                result = SR(1)
-                for i in range(1, r + 1):
-                    for j in range(1, i + 1):
-                        result *= (1 - exp(self._u_var(i) - self._e_var(j)))
-                    for j in range(1, i):
-                        result *= (1 - exp(self._u_var(i) + self._e_var(j)))
-                return result
-            elif t == 'G' and r == 2:
-                u1, u2, u3 = [self._u_var(i) for i in range(1, 4)]
-                e1, e2, e3 = [self._e_var(i) for i in range(1, 4)]
-                return ((1 - exp((-u1 + u2 - e2 + e1) / 2)) *
-                        (1 - exp(-u2 + u1 + e2 - e3)) *
-                        (1 - exp(-u2 + u1 + e1 - e3)) *
-                        (1 - exp(-u1 + u2 + e2 - e3)) *
-                        (1 - exp(-u1 + u2 + e1 - e3)) *
-                        (1 - exp(u1 - 2 * u2 + u3 - e2 + 2 * e1 - e3)))
-        elif optK == 'x':
-            if t == 'A':
-                result = SR(1)
-                for i in range(1, self.dimr):
-                    for j in range(1, self.dimr - i + 1):
-                        result *= (self._x_var(i) + SR.var(f'y{j}') -
-                                   self._x_var(i) * SR.var(f'y{j}'))
-                return result
-            elif t == 'C':
-                result = SR(1)
-                for i in range(1, r + 1):
-                    for j in range(1, i + 1):
-                        xi = self._x_var(i)
-                        yj = SR.var(f'y{j}')
-                        result *= (xi * yj - xi - yj) / ((xi - 1) * (yj - 1))
-                    for j in range(1, i):
-                        xi = self._x_var(i)
-                        yj = SR.var(f'y{j}')
-                        result *= (xi - yj) / (xi - 1)
-                return result
-        raise NotImplementedError(f"topK not implemented for {ct}")
-
-    # ------------------------------------------------------------------
-    #  Schubert polynomials in K-theory
-    # ------------------------------------------------------------------
+    def grothendieck_polynomial(self, w):
+        r"""Double Grothendieck polynomial: a Borel representative of `O_w`."""
+        D = self._double_dicts()
+        W = self.W
+        k = self._idx(w)
+        if W.parabolic:
+            k = self.flag.full_flag().weyl.index(W.words[k])
+        return self.borel_ring(D[k])
 
     def grothendieck_polynomials(self):
-        """Enumerate double Grothendieck polynomials."""
-        return self.schubert_polys_K()
+        return {w: self.grothendieck_polynomial(w) for w in self.W.words}
 
-    def schubert_polys_K(self):
-        """Enumerate double Grothendieck polynomials."""
-        w0 = self.longest_elt()
-        f = self.topK()
-        SK = {}
-        for w in self.reduw:
-            SK[w] = SR(self.isoBGGweyl(self.word_product(self.inv(w), w0), f))
-        self.SK = SK
-        return SK
-
-    def dual_grothendieck_polynomials(self):
-        """Enumerate dual Grothendieck polynomials."""
-        return self.schubert_polys_KD()
-
-    def schubert_polys_KD(self):
-        """Enumerate dual Grothendieck polynomials."""
-        w0 = self.longest_elt()
-        SKD = {}
-        for w in self.reduw:
-            SKD[w] = SR(self.isoBGGweyl(self.inv(w), self.SK.get(w0, 0), 'isoBGG_dem'))
-            SKD[w] = self.actK(w0, SKD[w], 'L')
-        self.SKD = SKD
-        return SKD
-
-    # ------------------------------------------------------------------
-    #  Strong Bruhat
-    # ------------------------------------------------------------------
-
-    def strong_bruhat(self):
-        """Compute strong Bruhat order on reduced words."""
-        from sage.all import vector
-        U = {}
-        inv_reduw = [self.inv(w) for w in self.reduw]
-        for w in inv_reduw:
-            U[w] = {w}
-            for beta in self.positive_roots:
-                ip = vector([QQ(0)] * self.dimr)
-                for idx in range(self.rank):
-                    ip += vector(QQ, self.fundamental_weights[idx])
-                v = self.reflect(beta, ip)
-                w_ref = self._vec2fc(v)
-                w_prod = self.word_product(w_ref, w)
-                if len(w_prod) > len(w):
-                    if w_prod in U:
-                        U[w] = U[w].union(U[w_prod])
-            self._ubruhat = U
-        return U
-
-    # ------------------------------------------------------------------
-    #  Push-forward in K-theory
-    # ------------------------------------------------------------------
-
-    def push_forward_k(self, f):
-        """Push forward a K-theory class to a point."""
-        return self.pushK(f)
-
-    def pushK(self, f):
-        """Push-forward in K-theory."""
-        d_list = self.K2GKM(SR(f) / self.tangentK())
-        return SR(sum(d_list))
-
-    def tangentK(self):
-        """K-theoretic top Chern class of the tangent bundle."""
-        optK = getattr(self, 'optypeK', 'x')
-        ct = self.cartan_type
-        t = ct.type()
-        r = self.rank
-        if optK == 'x':
-            if t == 'A':
-                result = SR(1)
-                for i in range(1, self.dimr + 1):
-                    for j in range(1, i):
-                        result *= (self._x_var(i) - self._x_var(j)) / (self._x_var(i) - 1)
-                return result
-        elif optK == 'u':
-            P = self.positive_roots
-            return prod(1 - exp(self.e2u(self._vec_to_e_expr(b))) for b in P)
-        raise NotImplementedError(f"tangentK not implemented for {ct}")
-
-    def c_K(self, i):
-        """K-theoretic first Chern class for line bundle L_a[i]."""
-        optK = getattr(self, 'optypeK', 'x')
-        if optK == 'x':
-            if self.cartan_type.type() == 'A':
-                return (self._x_var(i + 1) - self._x_var(i) +
-                        self._x_var(i + 1) * self._x_var(i))
-        elif optK == 'u':
-            return 1 - exp(-self.e2u(self._vec_to_e_expr(self.B[i])))
-        raise NotImplementedError(f"c_K not implemented")
-
-    # ------------------------------------------------------------------
-    #  Conversions
-    # ------------------------------------------------------------------
-
-    def k_polynomial_to_schubert(self, f):
-        """Convert a double K-polynomial to the K-Schubert basis."""
-        return self.P2XK(f)
-
-    def P2XK(self, f):
-        """Double poly to K-theoretic Schubert basis."""
-        result = SR(0)
-        for weyl in self.reduw:
-            result += self.pushK(SR(f) * self.SKD.get(weyl, 0)) * self._XK_var(weyl)
-        return self.col(result)
-
-    def x_to_exponential(self, f):
-        """Convert x/y variables to exponential u/e coordinates."""
-        return self.x2exp(f)
-
-    def x2exp(self, f):
-        """Convert x/y variables to 1-exp(-u[i]) / 1-exp(e(i))."""
-        g = SR(f)
-        for i in range(1, self.dimr + 1):
-            xi = self._x_var(i)
-            g = g.subs({xi: 1 - exp(-self._u_var(i))})
-            yi = SR.var(f'y{i}')
-            if yi in g.variables():
-                g = g.subs({yi: 1 - exp(self._e_var(i))})
+    def schubert_to_borel(self, c):
+        L = self.borel_ring
+        m = self.m
+        g = L.zero()
+        for w, a in c.monomial_coefficients().items():
+            g += L({(0,) * m + tuple(e): x for e, x in a.dict().items()}) * self.grothendieck_polynomial(w)
         return g
 
     # ------------------------------------------------------------------
-    #  Helpers
+    #  products, Euler characteristic, duality
     # ------------------------------------------------------------------
+    def _product_on_basis(self, u, v):
+        W = self.W
+        ku, kv = W.index(u), W.index(v)
+        key = (ku, kv) if ku <= kv else (kv, ku)
+        res = self._prod_cache.get(key)
+        if res is None:
+            up_v = set(W.bruhat_upper_set(kv))
+            f = {}
+            for z in W.bruhat_upper_set(ku):
+                if z in up_v:
+                    val = self._psi_entry(ku, z) * self._psi_entry(kv, z)
+                    if val:
+                        f[z] = val
+            res = self._schubert_from_dict(self._gkm_dict_to_schubert(f))
+            self._prod_cache[key] = res
+        return res
 
-    def _XK_var(self, word):
-        """Return symbolic variable for XK[word]."""
-        name = 'XK_' + '_'.join(str(i) for i in word) if word else 'XK_empty'
-        return SR.var(name)
+    def structure_constants(self, u, v):
+        W = self.W
+        c = self._product_on_basis(W.words[W.element(u)], W.words[W.element(v)])
+        return dict(c.monomial_coefficients())
 
-    def col(self, f):
-        """Collect terms."""
-        return SR(f).expand()
+    def euler_characteristic(self, x):
+        r"""`\chi` (push-forward to a point); `\chi(O_w)=1`."""
+        c = self.to_schubert(x)
+        return sum(c.monomial_coefficients().values(), self._zero)
 
-    def _vec_to_e_expr(self, vec):
-        from sage.all import vector
-        vq = vector(QQ, vec)
-        result = 0
-        for i in range(len(vq)):
-            if vq[i] != 0:
-                result += QQ(vq[i]) * self._e_var(i + 1)
-        return SR(result)
+    integral = euler_characteristic
+
+    def is_gkm(self, g):
+        W = self.W
+        f = self._gkm_to_dict(self.to_gkm(g))
+        for v in range(W.size):
+            fv = f.get(v, self._zero)
+            for u, b in W.gkm_neighbours(v):
+                if u < v:
+                    continue
+                dlt = fv - f.get(u, self._zero)
+                if dlt:
+                    den = 1 - self._Ymono(self._root_vec(b.root))
+                    if (dlt // den) * den != dlt:
+                        return False
+        return True
+
+    def left_action(self, w, x):
+        r"""Left action of `w\in W` (a word) in the GKM presentation:
+        `(w\cdot f)(v)=w(f(w^{-1}v))`."""
+        f = self._gkm_to_dict(self.to_gkm(x))
+        W = self.W
+        rd = self.root_data
+        for i in reversed(tuple(w)):
+            p = rd.position[int(i)]
+            S = self._refl[p]
+            g = {}
+            for v in range(W.size):
+                a = f.get(W.left[p][v])
+                if a:
+                    g[v] = self.base_ring({tuple(int(t) for t in S * vector_ZZ(tuple(e))): c
+                                           for e, c in a.dict().items()})
+            f = g
+        return self._gkm_from_dict(f)
+
+    def ideal_sheaf_class(self, w):
+        r"""`[\mathcal I_{\partial X^w}]=\sum_{v\ge w}(-1)^{\ell(v)-\ell(w)}O_v`."""
+        W = self.W
+        k = self._idx(w)
+        return self._schubert_from_dict({v: (-1) ** (W.lengths[v] - W.lengths[k])
+                                         for v in W.bruhat_upper_set(k)})
+
+    def first_chern_class(self, lam, side='x'):
+        r"""K-theoretic first Chern class `1-X^{-\lambda}` of `L_\lambda` (``side='x'``) or
+        `1-Y^{-\lambda}`; ``lam`` in weight coordinates or a node label (Maple ``c_K``)."""
+        rd = self.root_data
+        if isinstance(lam, int) or lam in ZZ:
+            p = rd.position[int(lam)]
+            lam = [1 if q == p else 0 for q in range(rd.rank)]
+        v = [int(c) for c in self.coords.from_weight(lam)]
+        m = self.m
+        e = tuple(-c for c in v) + (0,) * m if side == 'x' else (0,) * m + tuple(-c for c in v)
+        return 1 - self.borel_ring({e: 1})
+
+    def tangent_class(self):
+        r"""`\lambda_{-1}(T^*G/P)=\prod_{\beta\in\Phi^+\setminus\Phi_P^+}(1-X^{\beta})`
+        in the Borel presentation (Maple ``tangentK``)."""
+        m = self.m
+        L = self.borel_ring
+        f = L.one()
+        for c in self.flag.relative_positive_roots():
+            f *= 1 - L({self._root_vec(c) + (0,) * m: 1})
+        return f
+
+    def dual(self, f):
+        """Class of the dual bundle: ``X -> X^-1``, ``Y -> Y^-1`` (Maple ``dual``)."""
+        return self.borel_ring({tuple(-a for a in e): c for e, c in self.borel_ring(f).dict().items()})
+
+    def to_xy(self, f):
+        r"""Rewrite ``f`` in the Grothendieck variables `x_i=1-X_i^{-1}`, `y_i=1-Y_i`
+        (only possible if ``X`` occurs with non-positive and ``Y`` with non-negative
+        exponents).  Type `A` gives Lascoux--Schuetzenberger's double Grothendieck
+        polynomials (Maple ``optypeK='x'``)."""
+        from sage.all import PolynomialRing
+        m = self.m
+        R = PolynomialRing(QQ, 2 * m, ['x%d' % (k + 1) for k in range(m)] + ['y%d' % (k + 1) for k in range(m)])
+        x = R.gens()[:m]
+        y = R.gens()[m:]
+        res = R.zero()
+        for e, c in self.borel_ring(f).dict().items():
+            if any(a > 0 for a in e[:m]) or any(a < 0 for a in e[m:]):
+                raise ValueError("cannot be written in Grothendieck variables")
+            res += c * prod(((1 - x[k]) ** (-e[k]) for k in range(m)), R.one()) \
+                * prod(((1 - y[k]) ** e[m + k] for k in range(m)), R.one())
+        return res
+
+    def forget(self, x):
+        r"""Non-equivariant limit ``Y = 1``: dict ``word -> rational``."""
+        c = self.to_schubert(x)
+        out = {}
+        m = self.m
+        for w, a in c.monomial_coefficients().items():
+            v = sum(a.dict().values())
+            if v:
+                out[w] = QQ(v)
+        return out
+
+    def clear_cache(self):
+        self._psi.clear()
+        self._prod_cache.clear()
+
+
+def vector_ZZ(t):
+    from sage.all import vector
+    return vector(ZZ, t)

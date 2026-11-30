@@ -1,393 +1,397 @@
+r"""
+Fast combinatorics of minimal coset representatives `W^J \subset W`.
+
+An element `w \in W^J` (minimal length representative of `wW_J`) is encoded by the
+integer vector ``w(rho_J)`` in weight coordinates, where
+`\rho_J=\sum_{i\notin J}\omega_i`; the map `wW_J \mapsto w(\rho_J)` is injective.
+Elements are numbered ``0, 1, 2, ...`` in order of length (``0`` is the identity).
+
+Words are tuples of node labels.  ``w = (b_1,...,b_k)`` means `s_{b_1}\cdots s_{b_k}`.
+The *canonical* reduced word of an element is the lexicographically smallest one
+(the same normal form as ``reduce`` in Stembridge's Maple package).
 """
-WeylGroupMixin: Weyl group operations on reduced words.
 
-Mixed into BGGContext.
-"""
-
-import operator as _operator
-from sage.all import QQ, SR, vector
-
-# ---------------------------------------------------------------------------
-#  Expression helpers for SR (Symbolic Ring)
-# ---------------------------------------------------------------------------
-
-def _is_rational(x):
-    """True if x is a rational number embedded in SR."""
-    from sage.all import Rational
-    return isinstance(x, Rational) or x in QQ
+from functools import lru_cache
 
 
-def _is_sum(f):
-    """True if f is a sum (top-level operator is +)."""
-    try:
-        op = f.operator()
-        if op is None:
-            return False
-        return 'add' in str(op).lower() or op is _operator.add
-    except (AttributeError, RuntimeError):
-        return False
+class WeylQuotient:
+    r"""The set `W^J` of minimal length coset representatives.
 
+    INPUT:
 
-def _is_product(f):
-    """True if f is a product (top-level operator is *)."""
-    try:
-        op = f.operator()
-        if op is None:
-            return False
-        return 'mul' in str(op).lower() or op is _operator.mul
-    except (AttributeError, RuntimeError):
-        return False
+    - ``root_data`` -- a :class:`~bgg_sage.roots.RootData`
+    - ``parabolic`` -- node labels generating `W_J` (empty for `G/B`)
+    - ``max_length`` -- optionally stop the enumeration at this length
 
+    EXAMPLES::
 
-def _is_power(f):
-    """True if f is a power (top-level operator is ^, i.e. pow)."""
-    try:
-        op = f.operator()
-        if op is None:
-            return False
-        return 'pow' in str(op)
-    except (AttributeError, RuntimeError):
-        return False
+        sage: from bgg_sage.roots import RootData
+        sage: from bgg_sage.weyl import WeylQuotient
+        sage: W = WeylQuotient(RootData('A2'))
+        sage: W.words
+        [(), (1,), (2,), (1, 2), (2, 1), (1, 2, 1)]
+    """
 
+    def __init__(self, root_data, parabolic=(), max_length=None):
+        rd = root_data
+        self.root_data = rd
+        r = rd.rank
+        self.rank = r
+        J = frozenset(int(j) for j in parabolic)
+        if not J <= set(rd.index_set):
+            raise ValueError("parabolic must be a subset of the index set %s" % (rd.index_set,))
+        self.parabolic = tuple(sorted(J))
+        self._Jpos = frozenset(rd.position[j] for j in J)
+        rho = tuple(0 if rd.index_set[p] in J else 1 for p in range(r))
+        self.rho = rho
+        alpha_w = rd.simple_root_weight
 
-def _is_monomial(f):
-    """True if f is a single term (not a sum)."""
-    if _is_sum(f):
-        return False
-    return True
+        vecs = [rho]
+        index = {rho: 0}
+        lengths = [0]
+        frontier = [0]
+        L = 0
+        while frontier and (max_length is None or L < max_length):
+            new = []
+            for k in frontier:
+                v = vecs[k]
+                for p in range(r):
+                    c = v[p]
+                    if c > 0:
+                        a = alpha_w[p]
+                        nv = tuple(x - c * y for x, y in zip(v, a))
+                        if nv not in index:
+                            index[nv] = len(vecs)
+                            vecs.append(nv)
+                            lengths.append(L + 1)
+                            new.append(index[nv])
+            frontier = new
+            L += 1
+        self.complete = not frontier
+        self.vectors = vecs
+        self._index = index
+        self.lengths = lengths
+        self.size = len(vecs)
+        # levels
+        levels = {}
+        for k, l in enumerate(lengths):
+            levels.setdefault(l, []).append(k)
+        self.max_length = max(levels)
+        self._levels = [levels.get(l, []) for l in range(self.max_length + 1)]
 
-
-def _operands(f):
-    """Return operands of f, or [f] if it has no operands."""
-    try:
-        ops = f.operands()
-        if ops:
-            return ops
-    except (AttributeError, RuntimeError):
-        pass
-    return [f]
-
-
-def _has_symbol(f, sym):
-    """True if symbolic variable `sym` appears in f."""
-    try:
-        return sym in f.variables()
-    except Exception:
-        return False
-
-
-def _has_X(f, x_vars_reverse):
-    """True if f contains any X[weyl] variable."""
-    try:
-        for v in f.variables():
-            if v in x_vars_reverse:
-                return True
-    except Exception:
-        pass
-    return False
-
-
-def _is_X(f, x_vars_reverse):
-    """True if f is exactly an X[weyl] variable."""
-    try:
-        return f.is_symbol() and f in x_vars_reverse
-    except Exception:
-        return False
-
-
-def _indets_X(f, x_vars_reverse):
-    """Return list of X variables appearing in f."""
-    result = []
-    try:
-        for v in f.variables():
-            if v in x_vars_reverse:
-                result.append(v)
-    except Exception:
-        pass
-    return result
-
-
-# ---------------------------------------------------------------------------
-#  WeylGroupMixin
-# ---------------------------------------------------------------------------
-
-class WeylGroupMixin:
-    """Mixin providing Weyl group operations on reduced words."""
-
-    # ----- basic operations -----
-
-    def inv(self, weyl):
-        """Inverse of a reduced word (reverse)."""
-        if isinstance(weyl, tuple):
-            return tuple(reversed(weyl))
-        return list(reversed(weyl))
-
-    def inverse_word(self, word):
-        """Return the inverse Weyl word."""
-        return self.inv(word)
-
-    def word_product(self, w1, w2):
-        """Concatenate and reduce two words (Maple . operator)."""
-        return self.reduce_word(tuple(w1) + tuple(w2))
-
-    def multiply_words(self, left, right):
-        """Multiply two Weyl words and return the reduced word."""
-        return self.word_product(left, right)
-
-    def descent(self, weyl):
-        """Right descent set: indices i such that |w . s_i| < |w|."""
-        result = set()
-        nw = len(weyl)
-        for i in self._index_set:
-            w_si = self.reduce_word(tuple(weyl) + (i,))
-            if len(w_si) < nw:
-                result.add(i)
-        return result
-
-    def minrep(self, weyl, roots_set):
-        """Minimal coset representative w.r.t. parabolic subgroup generated by roots_set."""
-        w = tuple(weyl)
-        changed = True
-        while changed:
-            changed = False
-            for i in roots_set:
-                ws = self.reduce_word(w + (i,))
-                if len(ws) < len(w):
-                    w = ws
-                    changed = True
-                    break
-        return w
-
-    # ----- reduced word enumeration (critical algorithm) -----
-
-    def parabolic_reduced_words(self, roots_set=(), maxlen=None):
-        """Enumerate minimal coset representatives up to ``maxlen``."""
-        return self.PReducedWd(self, roots_set=roots_set, maxlen=maxlen)
-
-    def PReducedWd(self, R_or_ctx, roots_set=(), maxlen=None):
-        """Enumerate all reduced words (minimal coset representatives) up to length maxlen.
-
-        Args:
-            R_or_ctx: ignored (compatibility); we use self
-            roots_set: set of simple root indices to exclude (parabolic subgroup)
-            maxlen: maximum length to compute; defaults to longest element length
-
-        Returns:
-            list where redu[deg] = list of reduced words of length deg (1-indexed)
-            Also sets self.redu and self.reduw.
-        """
-        r = self.rank
-        if maxlen is None:
-            maxlen = len(self.longest_elt())
-        roots_excluded = set(roots_set)
-
-        # Starting vector: sum of fundamental weights not in roots_set
-        start_vec = vector(QQ, [0] * self.dimr)
-        for idx, i in enumerate(self._index_set):
-            if i not in roots_excluded:
-                start_vec += vector(QQ, self.fundamental_weights[idx])
-
-        newvects = [start_vec]
-        words = {0: [tuple()]}
-
-        for length in range(1, maxlen + 1):
-            oldvects = newvects
-            newvects = []
-            newwords = []
-            for j, v in enumerate(oldvects):
-                for i in self._index_set:
-                    if self.iprod(self.B[i], v) > 0:
-                        v_new = self.reflect(self.B[i], v)
-                        found = False
-                        for k, nv in enumerate(newvects):
-                            if nv == v_new:
-                                found = True
-                                break
-                        if not found:
-                            newvects.append(v_new)
-                            w_new = self.reduce_word((i,) + words[length - 1][j])
-                            newwords.append(w_new)
-            if not newwords:
-                break
-            words[length] = newwords
-
-        # Build redu list (1-indexed: redu[1] is length 1, etc.)
-        redu = [words.get(d, []) for d in range(maxlen + 1)]
-        # flatten for reduw
-        reduw = [tuple()]
-        for d in range(1, len(redu)):
-            reduw.extend(redu[d])
-
-        self.redu = redu
-        self.reduw = reduw
-        return redu
-
-    # ----- WeylFunc (iterative application) -----
-
-    def apply_weyl_operators(self, weyl, f, operator):
-        """Apply a simple-root operator along a Weyl word, from right to left."""
-        return self.WeylFunc(weyl, f, operator)
-
-    def WeylFunc(self, weyl, f, func):
-        """Iteratively apply func(i, poly) for each i in weyl (right to left).
-
-        This is fundamental for BGG operators: func is typically a BGG operator
-        applied along the simple reflections in the word.
-        """
-        if isinstance(weyl, (int, float)) or weyl in QQ:
-            return weyl * f
-        if isinstance(weyl, (tuple, list)):
-            result = f
-            for i in reversed(weyl):
-                result = func(i, result)
-                try:
-                    result = result.simplify_rational()
-                except Exception:
-                    try:
-                        result = SR(result).simplify_full()
-                    except Exception:
-                        pass
-            return result
-        # Handle symbolic X[weyl] variables (indexed by word)
-        if _is_X(weyl, getattr(self, '_X_reverse', {})):
-            w = self._X_reverse[weyl]
-            return self.WeylFunc(w, f, func)
-        # Linear combination
-        if _is_sum(weyl) or (_is_product(weyl) and not _is_X(weyl, getattr(self, '_X_reverse', {}))):
-            result = 0
-            for term in _operands(weyl):
-                if _is_product(term):
-                    ops = _operands(term)
-                    if ops and _is_rational(ops[0]):
-                        coeff = ops[0]
-                        rest = term / coeff if len(ops) == 2 else _mul_rest(ops[1:])
-                        result += coeff * self.WeylFunc(rest, f, func)
-                    else:
-                        result += self.WeylFunc(term, f, func)
+        # left action table and canonical words
+        labels = rd.index_set
+        left = [[None] * self.size for _ in range(r)]
+        for k, v in enumerate(vecs):
+            for p in range(r):
+                c = v[p]
+                if c == 0:
+                    left[p][k] = k
                 else:
-                    result += self.WeylFunc(term, f, func)
-            return SR(result)
-        return SR(weyl) * f
+                    a = alpha_w[p]
+                    left[p][k] = index.get(tuple(x - c * y for x, y in zip(v, a)))
+        self.left = left
+        words = [None] * self.size
+        parent = [None] * self.size
+        words[0] = ()
+        for l in range(1, self.max_length + 1):
+            for k in self._levels[l]:
+                v = vecs[k]
+                p = next(q for q in range(r) if v[q] < 0)  # minimal left descent
+                kp = left[p][k]
+                parent[k] = (p, kp)
+                words[k] = (labels[p],) + words[kp]
+        self.words = words
+        self.parent = parent              # (p, k') with w_k = s_p w_k'
+        self._word_index = {w: k for k, w in enumerate(words)}
+        self._rootimg = None
+        self._inverse = None
 
-    # ----- e2ref (vector to reflection word) -----
+    # ------------------------------------------------------------------
+    #  basic access
+    # ------------------------------------------------------------------
+    def __len__(self):
+        return self.size
 
-    def root_to_reflection(self, vec):
-        """Return the reflection word associated with a root vector."""
-        return self.e2ref(vec)
+    def __iter__(self):
+        return iter(range(self.size))
 
-    def e2ref(self, vec):
-        """Convert a vector to a reflection word using the interior point."""
-        ip = vector(QQ, [QQ(0)] * self.dimr)
-        for idx in range(self.rank):
-            ip += vector(QQ, self.fundamental_weights[idx])
-        v = self.reflect(vec, ip)
-        return self._vec2fc(v)
+    def __repr__(self):
+        J = self.parabolic
+        return "W^J for J=%s in type %s (%d elements)" % (list(J), self.root_data.cartan_type, self.size)
 
-    def _vec2fc(self, v_target):
-        """Find reduced word w such that reflecting the interior point by w gives v_target.
-        Uses the reverse of PReducedWd logic.
-        """
-        r = self.rank
-        ip = vector(QQ, [QQ(0)] * self.dimr)
-        for idx in range(self.rank):
-            ip += vector(QQ, self.fundamental_weights[idx])
+    def length(self, k):
+        return self.lengths[k]
 
-        vec_to_word = {tuple(ip): tuple()}
-        current = [ip]
+    def word(self, k):
+        return self.words[k]
 
-        while True:
-            new_vects = []
-            for v in current:
-                for i in self._index_set:
-                    if self.iprod(self.B[i], v) > 0:
-                        vn = self.reflect(self.B[i], v)
-                        vn_key = tuple(vn)
-                        if vn_key not in vec_to_word:
-                            w_old = vec_to_word[tuple(v)]
-                            w_new = self.reduce_word((i,) + w_old)
-                            vec_to_word[vn_key] = w_new
-                            new_vects.append(vn)
-                            if vn_key == tuple(v_target):
-                                return w_new
-            if not new_vects:
-                break
-            current = new_vects
+    def level(self, l):
+        """Indices of the elements of length ``l``."""
+        if 0 <= l < len(self._levels):
+            return self._levels[l]
+        return []
 
-        raise ValueError(f"Vector {v_target} not found in Weyl orbit")
+    @property
+    def longest(self):
+        """Index of the longest element of `W^J` (requires a complete enumeration)."""
+        if not self.complete:
+            raise ValueError("the enumeration was truncated")
+        lev = self._levels[-1]
+        assert len(lev) == 1
+        return lev[0]
 
-    # ----- action (Weyl group action on linear expression) -----
-
-    def action(self, w, el):
-        """Action of a reduced word on a linear expression in e(i)."""
-        if isinstance(w, (tuple, list)):
-            v = self.reflect_by_seq(w, el)
-            return self._vec_to_e_expr(v)
-        if el in QQ:
-            return el
-        # Assume el is a symbolic expression in e(i)
-        result = SR(el)
+    def index(self, w):
+        """Index of an element given by its word (any word; for `G/P` the coset of the
+        product is returned).  Integers are returned unchanged."""
+        if isinstance(w, int):
+            return w
+        w = tuple(int(i) for i in w)
+        k = self._word_index.get(w)
+        if k is not None:
+            return k
+        v = self.rho
+        rd = self.root_data
         for i in reversed(w):
-            subs_dict = {}
-            for j in range(1, self.dimr + 1):
-                ej = self._e_var(j)
-                ref_ej = self._vec_to_e_expr(self.reflect(self.B[i], [QQ(1) if k == j - 1 else QQ(0) for k in range(self.dimr)]))
-                subs_dict[ej] = ref_ej
-            result = result.subs(subs_dict)
-        return result
+            v = rd.reflect_weight(rd.position[i], v)
+        k = self._index.get(v)
+        if k is None:
+            raise ValueError("element %s is not in the enumerated range" % (w,))
+        return k
 
-    # ----- oneline (one-line notation for classical groups) -----
+    def element(self, w):
+        """Index of an element given by a word; an integer ``i`` means the word ``(i,)``
+        (user-facing; use :meth:`index` for internal indices)."""
+        if isinstance(w, int) or (not isinstance(w, (tuple, list)) and w in self.root_data.position):
+            return self.index((int(w),))
+        return self.index(tuple(w))
 
-    def oneline(self, weyl):
-        """One-line notation for classical groups (A_n, B_n, C_n, D_n)."""
-        ct = self.cartan_type
-        t = ct.type()
+    def is_reduced_minimal(self, w):
+        """True iff the word ``w`` is a reduced word of an element of `W^J`."""
+        return self.lengths[self.index(w)] == len(w)
+
+    def vector_index(self, v):
+        return self._index.get(tuple(v))
+
+    # ------------------------------------------------------------------
+    #  left action
+    # ------------------------------------------------------------------
+    def left_descents(self, k):
+        """Positions ``p`` (0-based) of the left descents of ``w_k``."""
+        v = self.vectors[k]
+        return [p for p in range(self.rank) if v[p] < 0]
+
+    def left_multiply(self, p, k):
+        """Index of the coset `s_p w_k W_J` (``p`` 0-based)."""
+        return self.left[p][k]
+
+    def left_word_multiply(self, u, k):
+        """Coset of `u w_k` for a word ``u``."""
+        rd = self.root_data
+        for i in reversed(tuple(u)):
+            k = self.left[rd.position[int(i)]][k]
+        return k
+
+    # ------------------------------------------------------------------
+    #  right action (via the images w(alpha_j))
+    # ------------------------------------------------------------------
+    def _ensure_rootimg(self):
+        if self._rootimg is not None:
+            return
+        rd = self.root_data
         r = self.rank
-        if t == 'A':
-            deg = r + 1
-            # Build permutation from reduced word
-            # For type A, the Weyl group is S_{r+1}
-            W = self.W
-            w = W.from_reduced_word(list(weyl))
-            # Matrix representation gives the permutation
-            m = w.matrix()
-            perm = []
-            for i in range(deg):
-                for j in range(deg):
-                    if m[i, j] != 0:
-                        perm.append(j + 1)
-                        break
-            return perm
-        elif t in ('B', 'C', 'D'):
-            deg = 2 * r
-            W = self.W
-            w = W.from_reduced_word(list(weyl))
-            m = w.matrix()
-            perm = []
-            for i in range(deg):
-                for j in range(deg):
-                    if m[i, j] != 0:
-                        perm.append(j + 1)
-                        break
-            # Extract last r entries after adjusting signs
-            L = perm[-r:]
-            result = []
-            for x in L:
-                if x <= r:
-                    result.append(x - r - 1)
-                else:
-                    result.append(x - r)
-            return result
-        else:
-            raise ValueError(f"oneline not supported for type {ct}")
+        unit = [tuple(1 if q == j else 0 for q in range(r)) for j in range(r)]
+        img = [None] * self.size
+        img[0] = unit
+        for l in range(1, self.max_length + 1):
+            for k in self._levels[l]:
+                p, kp = self.parent[k]
+                img[k] = [rd.reflect_root(p, c) for c in img[kp]]
+        self._rootimg = img
 
+    def root_image(self, k, j):
+        """`w_k(\\alpha_j)` in root coordinates (``j`` 0-based)."""
+        self._ensure_rootimg()
+        return self._rootimg[k][j]
 
-# ---------------------------------------------------------------------------
-#  helpers
-# ---------------------------------------------------------------------------
+    def apply_to_root(self, k, c):
+        """`w_k(\\beta)` in root coordinates for ``beta`` given in root coordinates."""
+        self._ensure_rootimg()
+        img = self._rootimg[k]
+        r = self.rank
+        out = [0] * r
+        for j in range(r):
+            cj = c[j]
+            if cj:
+                for q, x in enumerate(img[j]):
+                    out[q] += cj * x
+        return tuple(out)
 
-def _mul_rest(ops):
-    """Multiply a list of SR expressions."""
-    result = ops[0]
-    for o in ops[1:]:
-        result = result * o
-    return result
+    def right_descents(self, k):
+        """Positions ``j`` (0-based) with `\\ell(w_k s_j) < \\ell(w_k)`."""
+        self._ensure_rootimg()
+        neg = self.root_data.is_negative
+        return [j for j, c in enumerate(self._rootimg[k]) if neg(c)]
+
+    def right_multiply(self, k, j):
+        """Index of the coset `w_k s_j W_J` (``j`` 0-based)."""
+        rhoj = self.rho[j]
+        if rhoj == 0:
+            return k
+        self._ensure_rootimg()
+        c = self._rootimg[k][j]
+        wa = self.root_data.root_to_weight(c)
+        v = tuple(x - rhoj * y for x, y in zip(self.vectors[k], wa))
+        return self._index.get(v)
+
+    def right_multiply_if_minimal(self, k, j):
+        """Index of `w_k s_j` if it lies in `W^J` with length `\\ell(w_k)+1`, else ``None``."""
+        if j in self._Jpos:
+            return None
+        self._ensure_rootimg()
+        if self.root_data.is_negative(self._rootimg[k][j]):
+            return None
+        u = self.right_multiply(k, j)
+        if u is None or self.lengths[u] != self.lengths[k] + 1:
+            return None
+        return u
+
+    def right_multiply_reflection(self, k, beta):
+        """Coset of `w_k s_\\beta` for a positive root ``beta`` (root coordinates)."""
+        rd = self.root_data
+        b = rd.positive_roots[rd.root_index(beta)]
+        coef = sum(x * y for x, y in zip(self.rho, b.coroot))   # <rho_J, beta^vee>
+        if coef == 0:
+            return k
+        wb = self.apply_to_root(k, beta)
+        wa = rd.root_to_weight(wb)
+        v = tuple(x - coef * y for x, y in zip(self.vectors[k], wa))
+        return self._index.get(v)
+
+    # ------------------------------------------------------------------
+    #  reflections acting on the left
+    # ------------------------------------------------------------------
+    def reflect(self, b, k):
+        """Coset `s_\\beta w_k W_J` for a positive root ``b`` (a ``PositiveRoot``)."""
+        v = self.vectors[k]
+        c = sum(x * y for x, y in zip(v, b.coroot))
+        if c == 0:
+            return k
+        return self._index.get(tuple(x - c * y for x, y in zip(v, b.weight)))
+
+    def upper_covers(self, k):
+        """Bruhat covers of ``w_k`` in `W^J`, as a list of ``(index, PositiveRoot)``
+        with `u = s_\\beta w_k` and `\\ell(u)=\\ell(w_k)+1`."""
+        try:
+            return self._ucov[k]
+        except AttributeError:
+            self._ucov = {}
+        except KeyError:
+            pass
+        out = []
+        l = self.lengths[k] + 1
+        for b in self.root_data.positive_roots:
+            u = self.reflect(b, k)
+            if u is not None and u != k and self.lengths[u] == l:
+                out.append((u, b))
+        self._ucov[k] = out
+        return out
+
+    def lower_covers(self, k):
+        out = []
+        l = self.lengths[k] - 1
+        for b in self.root_data.positive_roots:
+            u = self.reflect(b, k)
+            if u is not None and u != k and self.lengths[u] == l:
+                out.append((u, b))
+        return out
+
+    def gkm_neighbours(self, k):
+        """All `T`-curves at the fixed point ``w_k``: list of ``(index, PositiveRoot)``
+        with `u = s_\\beta w_k \\neq w_k`."""
+        out = []
+        for b in self.root_data.positive_roots:
+            u = self.reflect(b, k)
+            if u is not None and u != k:
+                out.append((u, b))
+        return out
+
+    # ------------------------------------------------------------------
+    #  Bruhat order
+    # ------------------------------------------------------------------
+    def bruhat_le(self, v, w):
+        """``True`` iff `w_v \\le w_w` in the Bruhat order (indices)."""
+        return self._bruhat_le(v, w)
+
+    @lru_cache(maxsize=None)
+    def _bruhat_le(self, v, w):
+        lv, lw = self.lengths[v], self.lengths[w]
+        if lv > lw:
+            return False
+        if lv == lw:
+            return v == w
+        if lv == 0:
+            return True
+        vec_w = self.vectors[w]
+        p = next(q for q in range(self.rank) if vec_w[q] < 0)
+        sw = self.left[p][w]
+        if self.vectors[v][p] < 0:
+            return self._bruhat_le(self.left[p][v], sw)
+        return self._bruhat_le(v, sw)
+
+    def bruhat_upper_set(self, k, max_length=None):
+        """All indices ``u`` with ``w_k <= u`` (optionally ``length(u) <= max_length``)."""
+        top = self.max_length if max_length is None else min(max_length, self.max_length)
+        seen = {k}
+        frontier = [k]
+        for l in range(self.lengths[k], top):
+            new = []
+            for x in frontier:
+                for u, b in self.upper_covers(x):
+                    if u not in seen:
+                        seen.add(u)
+                        new.append(u)
+            frontier = new
+        return sorted(seen, key=lambda u: (self.lengths[u], u))
+
+    def bruhat_lower_set(self, k):
+        seen = {k}
+        frontier = [k]
+        while frontier:
+            new = []
+            for x in frontier:
+                for u, b in self.lower_covers(x):
+                    if u not in seen:
+                        seen.add(u)
+                        new.append(u)
+            frontier = new
+        return sorted(seen, key=lambda u: (self.lengths[u], u))
+
+    # ------------------------------------------------------------------
+    #  group structure (only for J = empty)
+    # ------------------------------------------------------------------
+    def inverse(self, k):
+        """Index of `w_k^{-1}` (only for `G/B`)."""
+        if self.parabolic:
+            raise ValueError("inverse is only defined for J = empty")
+        if self._inverse is None:
+            self._inverse = [None] * self.size
+        inv = self._inverse
+        if inv[k] is None:
+            inv[k] = self.index(tuple(reversed(self.words[k])))
+        return inv[k]
+
+    def multiply(self, u, v):
+        """Index of the product `w_u w_v` (cosets for `G/P`)."""
+        return self.left_word_multiply(self.words[self.index(u)], self.index(v))
+
+    def weight_action(self, k, lam):
+        """`w_k(\\lambda)` for a weight in weight coordinates."""
+        rd = self.root_data
+        v = tuple(lam)
+        for i in reversed(self.words[k]):
+            v = rd.reflect_weight(rd.position[i], v)
+        return v
+
+    def __reduce__(self):
+        return (WeylQuotient, (self.root_data, self.parabolic))
