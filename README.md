@@ -293,13 +293,22 @@ coordinates used by the Maple worksheets, `w_i` corresponds to `−ω_i`.
 
 ## References
 
-- S. Kaji, *Three presentations of torus equivariant cohomology of flag manifolds*, [arXiv:1504.01091](https://arxiv.org/abs/1504.01091)
-- S. Kaji, *Geometric representations of finite groups on real toric spaces*, [arXiv:1704.08591](https://arxiv.org/abs/1704.08591)
-- S. Kaji, *Suspension splittings and self-maps of flag manifolds*, [arXiv:1802.01809](https://arxiv.org/abs/1802.01809)
-- I. N. Bernstein, I. M. Gelfand, S. I. Gelfand, *Schubert cells and cohomology of the spaces G/P*, Russian Math. Surveys 28 (1973), 1–26, [doi:10.1070/RM1973v028n03ABEH001557](https://doi.org/10.1070/RM1973v028n03ABEH001557)
-- S. Billey, *Kostant polynomials and the cohomology ring for G/B*, Duke Math. J. 96 (1999), 205–224, [doi:10.1215/S0012-7094-99-09606-0](https://doi.org/10.1215/S0012-7094-99-09606-0)
-- H. Duan, X. Zhao, *Schubert presentation of the cohomology ring of flag manifolds G/T*, LMS J. Comput. Math. 18 (2015), 489–506, [doi:10.1112/S1461157015000133](https://doi.org/10.1112/S1461157015000133)
-- B. Kostant, S. Kumar, *T-equivariant K-theory of generalized flag varieties*, J. Differential Geom. 32 (1990), 549–603, [doi:10.4310/jdg/1214445320](https://doi.org/10.4310/jdg/1214445320)
-- R. Steinberg, *On a theorem of Pittie*, Topology 14 (1975), 173–177, [doi:10.1016/0040-9383(75)90025-7](https://doi.org/10.1016/0040-9383(75)90025-7)
-- H. Toda, T. Watanabe, *The integral cohomology rings of F4/T and E6/T*, J. Math. Kyoto Univ. 14 (1974), [doi:10.1215/kjm/1250523239](https://doi.org/10.1215/kjm/1250523239)
-- J. R. Stembridge, [*coxeter and weyl packages* (Maple)](https://websites.umich.edu/jrs/maple.html)
+- Shizuo Kaji, “Three presentations of torus equivariant cohomology of flag manifolds.”
+  In *Perspectives and Developments in Mathematics*, edited by V. F. Payne, D. O. A. Ajayi, and H. P. Adeyemo. National Mathematical Centre, Abuja, and Department of Mathematics, University of Ibadan, 2015, pp. 37–54. ISBN 978-8141-26-9. [arXiv:1504.01091](https://arxiv.org/abs/1504.01091)
+- Soojin Cho, Suyoung Choi, and Shizuo Kaji, “Geometric representations of finite groups on real toric spaces.”
+  *Journal of the Korean Mathematical Society* **56** (2019), no. 5, 1265–1283. [DOI](https://doi.org/10.4134/JKMS.j180646) · [arXiv:1704.08591](https://arxiv.org/abs/1704.08591)
+- Shizuo Kaji and Stephen Theriault, “Suspension splittings and self-maps of flag manifolds.”
+  *Acta Mathematica Sinica, English Series* **35** (2019), no. 4, 445–462. [DOI](https://doi.org/10.1007/s10114-019-8051-z) · [arXiv:1802.01809](https://arxiv.org/abs/1802.01809)
+- I. N. Bernstein, I. M. Gel'fand, and S. I. Gel'fand, “Schubert cells and cohomology of the spaces G/P.”
+  *Russian Mathematical Surveys* **28** (1973), no. 3, 1–26. [DOI](https://doi.org/10.1070/RM1973v028n03ABEH001557)
+- Sara C. Billey, “Kostant polynomials and the cohomology ring for G/B.”
+  *Duke Mathematical Journal* **96** (1999), no. 1, 205–224. [DOI](https://doi.org/10.1215/S0012-7094-99-09606-0)
+- Haibao Duan and Xuezhi Zhao, “Schubert presentation of the cohomology ring of flag manifolds G/T.”
+  *LMS Journal of Computation and Mathematics* **18** (2015), no. 1, 489–506. [DOI](https://doi.org/10.1112/S1461157015000133) · [arXiv:0801.2444](https://arxiv.org/abs/0801.2444)
+- Bertram Kostant and Shrawan Kumar, “T-equivariant K-theory of generalized flag varieties.”
+  *Journal of Differential Geometry* **32** (1990), no. 2, 549–603. [DOI](https://doi.org/10.4310/jdg/1214445320)
+- Robert Steinberg, “On a theorem of Pittie.”
+  *Topology* **14** (1975), no. 2, 173–177. [DOI](https://doi.org/10.1016/0040-9383(75)90025-7)
+- Hirosi Toda and Takashi Watanabe, “The integral cohomology rings of F₄/T and E₆/T.”
+  *Journal of Mathematics of Kyoto University* **14** (1974), no. 2, 257–286. [DOI](https://doi.org/10.1215/kjm/1250523239)
+- John R. Stembridge, `coxeter`/`weyl` and `posets` Maple packages, University of Michigan. [Software and documentation](https://websites.umich.edu/jrs/maple.html)
