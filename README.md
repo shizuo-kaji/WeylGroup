@@ -1,5 +1,7 @@
 # Ordinary and Equivariant Cohomology/K-theory of Flag Manifolds
 
+> **Interactive Web Demo:** [shizuo-kaji.github.io/WeylGroup](https://shizuo-kaji.github.io/WeylGroup/) — exact client-side computation for root systems (`A₂`, `A₃`, `B₂`, `C₂`, `G₂`), Weyl chambers, strong Bruhat Hasse diagrams, and BGG / Demazure operators (EN / 日本語).
+
 Schubert calculus on generalised flag manifolds `G/P` in SageMath and Maple, by Shizuo Kaji.
 The Sage package computes Schubert products, BGG and Demazure operators, and fixed-point
 localisations for finite crystallographic types and their parabolics.
@@ -312,3 +314,7 @@ coordinates used by the Maple worksheets, `w_i` corresponds to `−ω_i`.
 - Hirosi Toda and Takashi Watanabe, “The integral cohomology rings of F₄/T and E₆/T.”
   *Journal of Mathematics of Kyoto University* **14** (1974), no. 2, 257–286. [DOI](https://doi.org/10.1215/kjm/1250523239)
 - John R. Stembridge, `coxeter`/`weyl` and `posets` Maple packages, University of Michigan. [Software and documentation](https://websites.umich.edu/jrs/maple.html)
+
+## Acknowledgments
+
+Portions of the SageMath refactoring and the browser-based interactive demonstration were developed with AI coding assistance. Mathematical conventions and algebraic identities were verified against the repository's SageMath test suite (for `bgg_sage`) and standalone Node.js algebraic checks (for the browser demo).

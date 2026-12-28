@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Weyl Groups, Bruhat Order, and Divided-Difference Operators</title>
+  <meta name="description" content="Exact client-side interactive computation for finite root systems (A2, A3, B2, C2, G2), Weyl chambers, strong Bruhat Hasse diagrams, and BGG / Demazure operators.">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="title-block">
+        <h1 data-i18n="siteTitle">Weyl Groups, Bruhat Order, and Divided-Difference Operators</h1>
+        <p data-i18n="siteSubtitle">Exact finite-type root systems, Weyl chambers, strong Bruhat Hasse diagrams, and BGG / Demazure operators in Bourbaki conventions.</p>
+      </div>
+      <div class="header-actions">
+        <a class="nav-link" href="three_presentations.svg" target="_blank" rel="noopener" data-i18n="paperDiagramLink">Three Presentations</a>
+        <a class="nav-link" href="https://github.com/shizuo-kaji/WeylGroup" target="_blank" rel="noopener" data-i18n="repoLink">Repository</a>
+        <div class="lang-toggle" role="group" aria-label="Language">
+          <button type="button" data-lang="en" class="active" aria-pressed="true">EN</button>
+          <button type="button" data-lang="ja" aria-pressed="false">日本語</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- Root system selector & summary statistics -->
+    <section class="system-bar" aria-label="Root system selection">
+      <div class="system-selector-group">
+        <span class="bar-label" data-i18n="typeLabel">Root system</span>
+        <div class="segmented" id="type-selector" role="group" aria-label="Cartan type"></div>
+      </div>
+      <div class="system-stats">
+        <div class="stat-item"><span class="k" data-i18n="statOrder">|W|</span><span class="v" id="stat-order">6</span></div>
+        <div class="stat-item"><span class="k" data-i18n="statRank">Rank</span><span class="v" id="stat-rank">2</span></div>
+        <div class="stat-item"><span class="k" data-i18n="statPosRoots">|Φ⁺|</span><span class="v" id="stat-pos-roots">3</span></div>
+        <div class="stat-item"><span class="k" data-i18n="statMaxLen">ℓ(w₀)</span><span class="v" id="stat-max-len">3</span></div>
+        <div class="stat-item"><span class="k" data-i18n="statBraid">Coxeter</span><span class="v" id="stat-braid">m₁₂=3</span></div>
+      </div>
+    </section>
+
+    <!-- View tabs -->
+    <nav class="tabs" role="tablist">
+      <button type="button" class="tab-btn active" role="tab" id="tab-chambers" aria-selected="true" aria-controls="pane-chambers" data-tab="chambers" data-i18n="tabChambers">Root System &amp; Chambers</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-bruhat" aria-selected="false" aria-controls="pane-bruhat" data-tab="bruhat" data-i18n="tabBruhat">Bruhat Order</button>
+      <button type="button" class="tab-btn" role="tab" id="tab-operators" aria-selected="false" aria-controls="pane-operators" data-tab="operators" data-i18n="tabOperators">BGG &amp; Demazure Operators</button>
+    </nav>
+
+    <div class="workspace-grid">
+      <!-- Left primary panel -->
+      <div>
+        <!-- Tab 1: Root System & Chambers -->
+        <section class="panel tab-pane active" id="pane-chambers" role="tabpanel" aria-labelledby="tab-chambers">
+          <div class="panel-header">
+            <div>
+              <h2 data-i18n="chambersTitle">Root System and Weyl Chambers</h2>
+              <p class="panel-subtitle" id="chambers-subtitle"></p>
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <label class="check-label"><input type="checkbox" id="opt-show-roots" checked><span data-i18n="optShowRoots">Roots</span></label>
+            <label class="check-label" id="opt-show-weights-wrap"><input type="checkbox" id="opt-show-weights"><span data-i18n="optShowWeights">Fundamental weights</span></label>
+            <label class="check-label"><input type="checkbox" id="opt-show-labels" checked><span data-i18n="optShowLabels">Chamber labels</span></label>
+            <label class="check-label" id="opt-show-orbit-wrap"><input type="checkbox" id="opt-show-orbit" checked><span data-i18n="optShowOrbit">Orbit w(ρ)</span></label>
+            <label class="check-label" id="opt-show-planes-wrap" style="display:none"><input type="checkbox" id="opt-show-planes" checked><span data-i18n="optShowPlanes">Reflection planes</span></label>
+            <button type="button" class="btn btn-sm" id="opt-reset-view" style="display:none" data-i18n="optResetView">Reset view</button>
+          </div>
+
+          <div class="stage-frame" id="chambers-stage"></div>
+          <div class="legend-row" id="chambers-legend"></div>
+        </section>
+
+        <!-- Tab 2: Strong Bruhat Order -->
+        <section class="panel tab-pane" id="pane-bruhat" role="tabpanel" aria-labelledby="tab-bruhat">
+          <div class="panel-header">
+            <div>
+              <h2 data-i18n="bruhatTitle">Strong Bruhat Order (Hasse Diagram)</h2>
+              <p class="panel-subtitle" data-i18n="bruhatSubtitle"></p>
+            </div>
+          </div>
+
+          <div class="controls-row">
+            <label class="check-label"><input type="checkbox" id="opt-edge-labels" checked><span data-i18n="optEdgeLabels">Reflection labels</span></label>
+            <label class="check-label"><input type="checkbox" id="opt-non-simple-dashed" checked><span data-i18n="optNonSimpleDashed">Dash non-simple edges</span></label>
+            <span style="color:var(--text-faint);margin-left:auto" data-i18n="bruhatClickHint">Tip: Hover to preview, click to pin an element.</span>
+          </div>
+
+          <div class="bruhat-stats" id="bruhat-stats"></div>
+          <div class="stage-frame" id="bruhat-stage"></div>
+
+          <div class="legend-row">
+            <span class="legend-item"><span class="swatch" style="background:var(--lower-soft);border-color:var(--lower)"></span><span data-i18n="legendLower">Lower interval {v ≤ w}</span></span>
+            <span class="legend-item"><span class="swatch" style="background:var(--upper-soft);border-color:var(--upper)"></span><span data-i18n="legendUpper">Upper interval {v ≥ w}</span></span>
+            <span class="legend-item"><span class="swatch" style="background:var(--selected-soft);border-color:var(--selected)"></span><span data-i18n="inspectorTitle">Selected Element</span></span>
+            <span class="legend-item"><span class="swatch-line" style="border-top-color:#8e98a4"></span><span data-i18n="legendSimpleEdge">Simple reflection sᵢ</span></span>
+            <span class="legend-item"><span class="swatch-line dashed" style="border-top-color:#8e98a4"></span><span data-i18n="legendOtherEdge">Non-simple reflection s_β</span></span>
+          </div>
+        </section>
+
+        <!-- Tab 3: BGG & Demazure Operators -->
+        <section class="panel tab-pane" id="pane-operators" role="tabpanel" aria-labelledby="tab-operators">
+          <div class="panel-header">
+            <div>
+              <h2 data-i18n="opsTitle">Divided-Difference and Demazure Operators</h2>
+            </div>
+          </div>
+
+          <div class="mode-row">
+            <div class="segmented" role="group" aria-label="Operator family">
+              <button type="button" data-mode="partial" class="active" aria-pressed="true" data-i18n="modePartial">∂ᵢ  Divided difference</button>
+              <button type="button" data-mode="demazure" aria-pressed="false" data-i18n="modeDemazure">πᵢ  Demazure operator</button>
+              <button type="button" data-mode="psi" aria-pressed="false" data-i18n="modePsi">πᵢ − 1  Difference</button>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sm" id="ops-undo-btn" data-i18n="undoBtn">Undo</button>
+              <button type="button" class="btn btn-sm" id="ops-clear-btn" data-i18n="clearHistoryBtn">Reset</button>
+            </div>
+          </div>
+
+          <div class="convention-box" id="ops-convention-box"></div>
+
+          <div class="preset-row">
+            <span class="bar-label" data-i18n="presetsLabel">Presets</span>
+            <div class="btn-row" id="ops-presets"></div>
+          </div>
+
+          <div class="custom-input-row">
+            <label for="ops-custom-input" class="bar-label" data-i18n="customExprLabel">Custom expression</label>
+            <input type="text" id="ops-custom-input" autocomplete="off" spellcheck="false">
+            <button type="button" class="btn btn-primary" id="ops-parse-btn" data-i18n="parseButton">Load</button>
+          </div>
+          <div class="parse-error" id="ops-parse-error" role="alert"></div>
+
+          <div class="current-expr-card">
+            <div class="lbl" data-i18n="currentExprLabel">Current expression</div>
+            <div class="math-output" id="ops-current-expr"></div>
+          </div>
+
+          <div class="op-controls">
+            <div class="op-group">
+              <span class="op-group-label" data-i18n="applySimpleLabel">Apply operator</span>
+              <div class="btn-row" id="ops-simple-buttons"></div>
+              <button type="button" class="btn btn-primary btn-sm" id="ops-apply-word-btn"></button>
+            </div>
+            <div class="op-group">
+              <span class="op-group-label" data-i18n="applyReflectLabel">Apply reflection sᵢ</span>
+              <div class="btn-row" id="ops-refl-buttons"></div>
+            </div>
+          </div>
+
+          <div class="identity-box">
+            <div class="op-group">
+              <span class="op-group-label" data-i18n="verifyTitle">Exact Identity Checks</span>
+              <button type="button" class="btn btn-sm" id="ops-check-square-btn"></button>
+              <button type="button" class="btn btn-sm" id="ops-check-braid-btn" data-i18n="checkBraidBtn">Verify braid relation</button>
+            </div>
+            <div class="identity-result" id="ops-identity-result"></div>
+          </div>
+
+          <div style="margin-top:1rem">
+            <h3 style="margin:0 0 0.45rem;font-family:var(--font-serif);font-size:1rem" data-i18n="historyTitle">Computation History</h3>
+            <div class="history-list" id="ops-history-list"></div>
+          </div>
+        </section>
+      </div>
+
+      <!-- Right synchronized inspector -->
+      <aside class="inspector">
+        <section class="panel">
+          <h3 data-i18n="inspectorTitle">Selected Element</h3>
+
+          <div class="word-display">
+            <span class="word-main" id="insp-word">s₁</span>
+            <span class="word-len" id="insp-len">ℓ = 1</span>
+          </div>
+
+          <div class="btn-row" style="margin-bottom:0.75rem">
+            <button type="button" class="btn btn-sm" id="insp-reset-btn" data-i18n="inspectorReset">Reset to e</button>
+            <button type="button" class="btn btn-sm" id="insp-longest-btn" data-i18n="inspectorLongest">Go to w₀</button>
+          </div>
+
+          <div class="inspector-field">
+            <div class="lbl" data-i18n="inspectorLeftAction">Left action sᵢ · w</div>
+            <div class="btn-row" id="insp-left-btns"></div>
+          </div>
+
+          <div class="inspector-field">
+            <div class="lbl" data-i18n="inspectorRightAction">Right action w · sᵢ</div>
+            <div class="btn-row" id="insp-right-btns"></div>
+          </div>
+
+          <div class="inspector-field">
+            <div class="lbl" data-i18n="inspectorInverse">Inverse w⁻¹</div>
+            <div class="val" id="insp-inv">s₁</div>
+          </div>
+
+          <div class="inspector-field">
+            <div class="lbl" data-i18n="inspectorWeight">Orbit vector w(ρ)</div>
+            <div class="val" id="insp-weight">−ω₁ + 2ω₂</div>
+          </div>
+
+          <div class="inspector-field">
+            <div class="lbl" data-i18n="inspectorInversions">Inversion set N(w) = {β ∈ Φ⁺ : w⁻¹β &lt; 0}</div>
+            <div class="pill-list" id="insp-inversions"></div>
+          </div>
+
+          <div class="inspector-field" style="margin-bottom:0">
+            <div class="lbl" data-i18n="inspectorDescents">Left / right descents</div>
+            <div class="pill-list" id="insp-descents"></div>
+          </div>
+        </section>
+
+        <section class="panel dynkin-cartan">
+          <div>
+            <div class="bar-label" data-i18n="dynkinLabel">Dynkin diagram</div>
+            <div id="dynkin-box" style="margin-top:0.25rem"></div>
+          </div>
+          <div>
+            <div class="bar-label math-label" data-i18n="cartanLabel">Cartan matrix Aᵢⱼ = ⟨αᵢ∨, αⱼ⟩</div>
+            <table class="cartan-table" id="cartan-table"></table>
+          </div>
+          <p class="ambient-note" id="ambient-note"></p>
+        </section>
+      </aside>
+    </div>
+
+    <section class="notes-section">
+      <h3 data-i18n="conventionsTitle">Conventions &amp; Relationship to Repository</h3>
+      <p data-i18n="conventionsBody"></p>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <p data-i18n="footerNote"></p>
+  </footer>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
